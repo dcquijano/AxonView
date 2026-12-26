@@ -41,6 +41,10 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   revealFile: (filePath) => ipcRenderer.invoke('rd:file-reveal', filePath),
   onFileEvent: (cb) => subscribe('rd:file-event', cb),
 
+  // Session chat (channel: 'host' | 'viewer')
+  sendChatMessage: (channel, text) => ipcRenderer.invoke('rd:chat-send', channel, text),
+  onChatEvent: (cb) => subscribe('rd:chat-event', cb),
+
   // Host events
   onHostState: (cb) => subscribe('rd:host-state', cb),
   onHostIncomingRequest: (cb) => subscribe('rd:host-incoming-request', cb),

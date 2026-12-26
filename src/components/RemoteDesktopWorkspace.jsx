@@ -25,6 +25,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import FileTransferPanel from './FileTransferPanel';
+import ChatBoxPanel from './ChatBoxPanel';
 import { WebFileTransfer } from '../lib/webFileTransfer';
 
 function getNormalizedVideoCoords(clientX, clientY, videoEl) {
@@ -97,6 +98,9 @@ export default function RemoteDesktopWorkspace() {
   const [linkReady, setLinkReady] = useState(false);
   const webFilesRef = useRef(null);
 
+  // Session chat
+  const [chatMessages, setChatMessages] = useState([]);
+
   // Host incoming connection approval (Accept / Reject)
   const [incomingRequest, setIncomingRequest] = useState(null);
   const [approvalCountdown, setApprovalCountdown] = useState(0);
@@ -149,6 +153,14 @@ export default function RemoteDesktopWorkspace() {
       const next = [...prev];
       next[index] = { ...prev[index], ...evt };
       return next;
+    });
+  }, []);
+
+  const applyChatEvent = useCallback((msg) => {
+    if (!msg?.id || !msg?.text) return;
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id && m.channel === msg.channel)) return prev;
+      return [...prev, msg].slice(-200);
     });
   }, []);
 
@@ -479,6 +491,7 @@ export default function RemoteDesktopWorkspace() {
       }
     });
     const unsubFile = api.onFileEvent(applyFileEvent);
+    const unsubChat = api.onChatEvent(applyChatEvent);
     const unsubIncoming = api.onHostIncomingRequest((req) => {
       setIncomingRequest(req);
     });
@@ -505,6 +518,7 @@ export default function RemoteDesktopWorkspace() {
       unsubViewerStatus();
       unsubViewerClosed();
       unsubFile();
+      unsubChat();
       unsubIncoming();
       unsubIncomingCancelled();
       unsubUpdater();
@@ -513,6 +527,7 @@ export default function RemoteDesktopWorkspace() {
     };
   }, [
     api,
+    applyChatEvent,
     applyFileEvent,
     cleanupHostRtc,
     cleanupViewerRtc,
@@ -644,6 +659,20 @@ export default function RemoteDesktopWorkspace() {
 
       if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
         getWebFiles().handleMessage(msg);
+        return;
+      }
+
+      if (msg.type === 'chat-message') {
+        const text = String(msg.text || '').trim().slice(0, 2000);
+        if (!text) return;
+        applyChatEvent({
+          id: typeof msg.id === 'string' ? msg.id : `c${Date.now()}${Math.random()}`,
+          senderName: String(msg.senderName || targetHost).slice(0, 64),
+          text,
+          timestamp: Number.isFinite(Number(msg.timestamp)) ? Number(msg.timestamp) : Date.now(),
+          channel: 'viewer',
+          self: false,
+        });
         return;
       }
 
@@ -882,6 +911,40 @@ export default function RemoteDesktopWorkspace() {
     setFileTransfers((prev) =>
       prev.filter((t) => ['queued', 'pending', 'active'].includes(t.status))
     );
+
+  const handleSendChat = async (text) => {
+    const trimmed = String(text || '').trim().slice(0, 2000);
+    if (!trimmed || !activeFileTarget) return;
+    if (api) {
+      await api.sendChatMessage(activeFileTarget, trimmed);
+      return;
+    }
+    const ws = webWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const id =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `c${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+    const senderName = isNativeMobile ? 'Android Phone' : 'Web Browser';
+    const timestamp = Date.now();
+    ws.send(JSON.stringify({ type: 'chat-message', id, senderName, text: trimmed, timestamp }));
+    applyChatEvent({
+      id,
+      senderName,
+      text: trimmed,
+      timestamp,
+      channel: 'viewer',
+      self: true,
+    });
+  };
+
+  const handleClearChat = () => {
+    if (!activeFileTarget) {
+      setChatMessages([]);
+      return;
+    }
+    setChatMessages((prev) => prev.filter((m) => m.channel !== activeFileTarget));
+  };
 
   const screenSources = sources.filter((s) => s.kind === 'screen');
   const windowSources = sources.filter((s) => s.kind === 'window');
@@ -1372,11 +1435,24 @@ export default function RemoteDesktopWorkspace() {
               isElectron={isElectron}
               receiveEnabled={hostInfo?.allowFileTransfer !== false}
             />
+
+            {!isElectron && (
+              <ChatBoxPanel
+                targets={fileTargets}
+                activeTarget={activeFileTarget}
+                onChangeTarget={setFileTarget}
+                targetLabel={fileTargetLabel}
+                messages={chatMessages}
+                onSendMessage={handleSendChat}
+                onClearMessages={handleClearChat}
+              />
+            )}
           </div>
 
           {/* Host Controls (Electron PC only) */}
           {isElectron && (
-            <div className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 shadow-xs p-5 space-y-4">
+            <div className="lg:col-span-5 space-y-5">
+            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
@@ -1559,6 +1635,17 @@ export default function RemoteDesktopWorkspace() {
                   })}
                 </div>
               </div>
+            </div>
+
+            <ChatBoxPanel
+              targets={fileTargets}
+              activeTarget={activeFileTarget}
+              onChangeTarget={setFileTarget}
+              targetLabel={fileTargetLabel}
+              messages={chatMessages}
+              onSendMessage={handleSendChat}
+              onClearMessages={handleClearChat}
+            />
             </div>
           )}
         </div>

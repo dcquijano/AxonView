@@ -345,6 +345,22 @@ function startHostServer(port = DEFAULT_PORT) {
           return;
         }
 
+        if (msg.type === 'chat-message') {
+          if (ws === activeViewerWs) {
+            const text = String(msg.text || '').trim().slice(0, 2000);
+            if (!text) return;
+            notifyRenderer('rd:chat-event', {
+              id: typeof msg.id === 'string' ? msg.id.slice(0, 64) : crypto.randomUUID(),
+              senderName: String(msg.senderName || activeViewerInfo?.name || 'Viewer').slice(0, 64),
+              text,
+              timestamp: Number.isFinite(Number(msg.timestamp)) ? Number(msg.timestamp) : Date.now(),
+              channel: 'host',
+              self: false,
+            });
+          }
+          return;
+        }
+
         if (msg.type === 'answer' || msg.type === 'ice-candidate') {
           notifyRenderer('rd:host-signal', msg);
         } else if (msg.type === 'input' && allowRemoteControl) {
@@ -482,6 +498,22 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
 
       if (settled && typeof msg.type === 'string' && msg.type.startsWith('file-')) {
         if (ws === viewerClientWs) viewerFiles.handleMessage(msg);
+        return;
+      }
+
+      if (settled && msg.type === 'chat-message') {
+        if (ws === viewerClientWs) {
+          const text = String(msg.text || '').trim().slice(0, 2000);
+          if (!text) return;
+          notifyRenderer('rd:chat-event', {
+            id: typeof msg.id === 'string' ? msg.id.slice(0, 64) : crypto.randomUUID(),
+            senderName: String(msg.senderName || 'Remote PC').slice(0, 64),
+            text,
+            timestamp: Number.isFinite(Number(msg.timestamp)) ? Number(msg.timestamp) : Date.now(),
+            channel: 'viewer',
+            self: false,
+          });
+        }
         return;
       }
 
@@ -652,6 +684,32 @@ function registerIpcHandlers() {
       // Ignore
     }
     return { ok: true, accepted: false };
+  });
+
+  // ---- Session Chat
+  ipcMain.handle('rd:chat-send', (_e, channel, rawText) => {
+    const ws = channel === 'host' ? activeViewerWs : channel === 'viewer' ? viewerClientWs : null;
+    const text = String(rawText || '').trim().slice(0, 2000);
+    if (!ws || ws.readyState !== WebSocket.OPEN || !text) {
+      return { ok: false, error: !text ? 'Empty message' : 'Not connected' };
+    }
+    const payload = {
+      type: 'chat-message',
+      id: crypto.randomUUID(),
+      senderName: os.hostname(),
+      text,
+      timestamp: Date.now(),
+    };
+    sendJson(ws, payload);
+    notifyRenderer('rd:chat-event', {
+      id: payload.id,
+      senderName: payload.senderName,
+      text: payload.text,
+      timestamp: payload.timestamp,
+      channel,
+      self: true,
+    });
+    return { ok: true, id: payload.id };
   });
 
   // ---- Auto-updater
