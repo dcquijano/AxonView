@@ -34,6 +34,13 @@ import {
   APP_VERSION,
 } from '../data/downloads';
 import {
+  generateSixDigitPin,
+  loadOrCreatePin,
+  savePin,
+  getMobileDeviceInfo,
+  checkGitHubUpdate,
+} from '../lib/deviceIdentity';
+import {
   PEER_PREFIX,
   INTERNET_CHUNK_SIZE,
   generateNineDigitId,
@@ -136,8 +143,40 @@ export default function RemoteDesktopWorkspace() {
   const [waitingHostName, setWaitingHostName] = useState('');
   const cancelPendingRef = useRef(false);
 
-  // Windows auto-updater state
+  // Windows auto-updater state (shared with Android / iOS / Web GitHub update checker)
   const [updaterState, setUpdaterState] = useState({ status: 'idle', message: '', percent: 0 });
+
+  // Non-Electron device identity (Android / iOS / Web parity with Windows header pills)
+  const [mobileDevice, setMobileDevice] = useState({ primaryIp: '', deviceName: '', platform: Capacitor.getPlatform() });
+  const [mobilePin, setMobilePin] = useState(() => loadOrCreatePin());
+  const [loadingMobileIp, setLoadingMobileIp] = useState(false);
+
+  const refreshMobileDeviceInfo = useCallback(async () => {
+    if (api) return;
+    setLoadingMobileIp(true);
+    try {
+      const info = await getMobileDeviceInfo();
+      setMobileDevice(info);
+    } finally {
+      setLoadingMobileIp(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (!api) {
+      refreshMobileDeviceInfo();
+    }
+  }, [api, refreshMobileDeviceInfo]);
+
+  const handleCheckUpdates = async () => {
+    if (api) {
+      api.checkForUpdates();
+      return;
+    }
+    setUpdaterState({ status: 'checking', version: APP_VERSION, message: '' });
+    const result = await checkGitHubUpdate(APP_VERSION);
+    setUpdaterState(result);
+  };
 
   // Refs for WebRTC & Signaling
   const hostPcRef = useRef(null);
@@ -1844,23 +1883,188 @@ export default function RemoteDesktopWorkspace() {
             )}
           </>
         ) : (
-          <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#b855ff] via-[#6366f1] to-[#3b66ff] flex items-center justify-center text-white shrink-0">
-                <Smartphone className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
-                  <span>{isNativeMobile ? 'VeloxDesk Mobile Remote' : 'VeloxDesk Web Viewer'}</span>
+          <div className="space-y-3">
+            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#b855ff] via-[#6366f1] to-[#3b66ff] flex items-center justify-center text-white shrink-0">
+                    <Smartphone className="w-4 h-4" />
+                  </div>
+                  <h1 className="text-base sm:text-lg font-bold text-slate-900">
+                    {mobileDevice.deviceName || (isNativeMobile ? 'VeloxDesk Mobile' : 'VeloxDesk Web Viewer')}
+                  </h1>
                   <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
                     v{APP_VERSION}
                   </span>
-                </h1>
+                </div>
                 <p className="text-xs text-slate-500">
-                  Connect from mobile data, any Wi-Fi, or local LAN using your PC&apos;s 9-digit Internet ID and 6-digit PIN — no same Wi-Fi required.
+                  Connect to a Windows/macOS PC from mobile data, any Wi-Fi, or LAN — no same Wi-Fi needed.
+                  {isNativeMobile ? ' (Incoming screen hosting is desktop-only.)' : ''}
                 </p>
               </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={handleCheckUpdates}
+                  disabled={updaterState.status === 'checking'}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-60 cursor-pointer"
+                  title="Check GitHub Releases for a newer VeloxDesk version"
+                >
+                  <DownloadCloud className="w-4 h-4 text-indigo-600" />
+                  {updaterState.status === 'checking' ? 'Checking...' : 'Check Updates'}
+                </button>
+
+                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
+                  <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-emerald-700 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      Internet ID (Ready)
+                    </div>
+                    <div className="text-sm font-mono font-bold text-slate-900 tracking-wider">
+                      {formatDeviceId(internetDeviceId)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText(formatDeviceId(internetDeviceId), 'internet-id')}
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-emerald-700 cursor-pointer"
+                    title="Copy Internet Device ID"
+                  >
+                    {copiedField === 'internet-id' ? (
+                      <Check className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fresh = generateNineDigitId();
+                      saveDeviceId(fresh);
+                      setInternetDeviceId(fresh);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-emerald-700 cursor-pointer"
+                    title="Generate New Internet ID"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
+                  <Wifi className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                      My LAN IP
+                    </div>
+                    <div className="text-sm font-mono font-bold text-slate-900">
+                      {mobileDevice.primaryIp || (loadingMobileIp ? 'Detecting...' : 'Hidden by OS/Browser')}
+                    </div>
+                  </div>
+                  {mobileDevice.primaryIp && (
+                    <button
+                      type="button"
+                      onClick={() => copyText(mobileDevice.primaryIp, 'ip')}
+                      className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
+                      title="Copy IP Address"
+                    >
+                      {copiedField === 'ip' ? (
+                        <Check className="w-4 h-4 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={refreshMobileDeviceInfo}
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
+                    title="Refresh LAN IP"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingMobileIp ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
+                  <KeyRound className="w-4 h-4 text-purple-600 shrink-0" />
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                      Session PIN
+                    </div>
+                    <div className="text-sm font-mono font-bold text-slate-900 tracking-wider">
+                      {mobilePin}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText(mobilePin, 'pin')}
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
+                    title="Copy PIN"
+                  >
+                    {copiedField === 'pin' ? (
+                      <Check className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fresh = generateSixDigitPin();
+                      savePin(fresh);
+                      setMobilePin(fresh);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
+                    title="Generate New PIN"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
             </div>
+
+            {updaterState.status !== 'idle' && (
+              <div
+                className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                  updaterState.status === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : updaterState.status === 'available'
+                    ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                    : 'bg-white border-slate-200 text-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-medium">
+                  <Sparkles className="w-4 h-4 shrink-0 text-indigo-600" />
+                  {updaterState.status === 'checking'
+                    ? 'Checking GitHub Releases for updates...'
+                    : updaterState.message}
+                </div>
+                <div className="flex items-center gap-2">
+                  {updaterState.status === 'available' && (updaterState.downloadUrl || updaterState.releaseUrl) && (
+                    <a
+                      href={updaterState.downloadUrl || updaterState.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
+                    >
+                      {updaterState.fileName?.toLowerCase().endsWith('.apk')
+                        ? `Download APK v${updaterState.latestVersion}`
+                        : updaterState.fileName?.toLowerCase().endsWith('.ipa')
+                        ? `Download IPA v${updaterState.latestVersion}`
+                        : `View v${updaterState.latestVersion}`}
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setUpdaterState({ status: 'idle', message: '', percent: 0 })}
+                    className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer px-1"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
