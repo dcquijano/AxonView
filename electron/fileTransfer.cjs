@@ -1,0 +1,436 @@
+'use strict';
+
+/**
+ * File transfer over the existing authenticated VeloxDesk WebSocket link.
+ *
+ * Protocol (JSON messages, file data is base64 in "file-chunk"):
+ *   sender   -> file-offer    { id, name, size }
+ *   receiver -> file-accept   { id }              | file-reject { id, reason }
+ *   sender   -> file-chunk    { id, index, data }  (at most WINDOW chunks un-acked)
+ *   receiver -> file-ack      { id, index, received }
+ *   sender   -> file-complete { id }
+ *   receiver -> file-done     { id, ok, error? }
+ *   either   -> file-cancel   { id }
+ *
+ * Security notes:
+ *  - Incoming names are reduced to a safe base name (no paths, no reserved
+ *    Windows names), so a peer can never write outside the receive folder.
+ *  - Existing files are never overwritten (a " (1)" suffix is added instead).
+ *  - Receiving can be switched off, and size / concurrency are capped.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const CHUNK_SIZE = 256 * 1024;
+const MAX_CHUNK_BYTES = 1024 * 1024;
+const WINDOW = 8;
+const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
+const MAX_ACTIVE_RECEIVES = 4;
+const MAX_FILES_PER_BATCH = 100;
+const PROGRESS_INTERVAL_MS = 120;
+
+function sanitizeFileName(name) {
+  let base = path.basename(String(name || '').replace(/\\/g, '/'));
+  base = base
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/[. ]+$/, '')
+    .trim();
+  if (!base || base === '.' || base === '..') base = 'file';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(base)) base = `_${base}`;
+  return base.slice(0, 180);
+}
+
+function friendlyError(err) {
+  const code = err && err.code;
+  if (code === 'ENOSPC') return 'Not enough free disk space';
+  if (code === 'EACCES' || code === 'EPERM') return 'Permission denied';
+  if (code === 'ENOENT') return 'File not found';
+  if (code === 'EBUSY') return 'File is in use by another program';
+  return (err && err.message) || 'Transfer failed';
+}
+
+function isValidId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 64 && /^[\w-]+$/.test(id);
+}
+
+async function createUniqueFile(dir, name) {
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length) || 'file';
+  for (let i = 0; i < 1000; i += 1) {
+    const candidate = i === 0 ? name : `${stem} (${i})${ext}`;
+    const fullPath = path.join(dir, candidate);
+    try {
+      const handle = await fs.promises.open(fullPath, 'wx');
+      return { handle, fullPath, fileName: candidate };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error('Could not create a unique file name');
+}
+
+class FileTransferEndpoint {
+  /**
+   * @param {object} opts
+   * @param {(msg: object) => boolean} opts.send  returns false when the link is down
+   * @param {(evt: object) => void} opts.emit     progress / status updates for the UI
+   * @param {() => string} opts.getSaveDir        folder for received files
+   * @param {() => boolean} opts.isReceiveAllowed
+   */
+  constructor({ send, emit, getSaveDir, isReceiveAllowed }) {
+    this.sendRaw = send;
+    this.emit = emit;
+    this.getSaveDir = getSaveDir;
+    this.isReceiveAllowed = isReceiveAllowed;
+    this.transfers = new Map();
+  }
+
+  _send(msg) {
+    try {
+      return this.sendRaw(msg) !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  _publish(t, force = false) {
+    const now = Date.now();
+    if (!force && now - t.lastEmit < PROGRESS_INTERVAL_MS) return;
+    t.lastEmit = now;
+    this.emit({
+      id: t.id,
+      direction: t.direction,
+      name: t.name,
+      size: t.size,
+      transferred: t.transferred,
+      status: t.status,
+      path: t.status === 'done' && t.direction === 'receive' ? t.savedPath : null,
+      error: t.error || null,
+    });
+  }
+
+  _newTransfer(direction, id, name, size) {
+    const t = {
+      id,
+      direction,
+      name,
+      size,
+      transferred: 0,
+      status: 'queued',
+      error: null,
+      finished: false,
+      handle: null,
+      savedPath: null,
+      lastEmit: 0,
+      nextIndex: 0,
+      inflight: 0,
+      sent: 0,
+      pumping: false,
+      completeSent: false,
+      queue: Promise.resolve(),
+      resolveDone: null,
+    };
+    t.done = new Promise((resolve) => {
+      t.resolveDone = resolve;
+    });
+    this.transfers.set(id, t);
+    return t;
+  }
+
+  _finish(t, status, error) {
+    if (t.finished) return;
+    t.finished = true;
+    t.status = status;
+    t.error = error || null;
+
+    const handle = t.handle;
+    t.handle = null;
+    const partialPath = t.direction === 'receive' && status !== 'done' ? t.savedPath : null;
+    (async () => {
+      if (handle) {
+        try {
+          await handle.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (partialPath) {
+        try {
+          await fs.promises.unlink(partialPath);
+        } catch {
+          // ignore
+        }
+      }
+    })();
+
+    this._publish(t, true);
+    this.transfers.delete(t.id);
+    t.resolveDone();
+  }
+
+  /** Queue files (absolute paths) and send them one after another. */
+  sendFiles(filePaths) {
+    const items = (Array.isArray(filePaths) ? filePaths : [])
+      .filter((p) => typeof p === 'string' && p.length > 0)
+      .slice(0, MAX_FILES_PER_BATCH)
+      .map((filePath) => {
+        const t = this._newTransfer('send', crypto.randomUUID(), path.basename(filePath), 0);
+        t.filePath = filePath;
+        this._publish(t, true);
+        return t;
+      });
+
+    const run = async () => {
+      for (const t of items) {
+        if (t.finished) continue; // cancelled while waiting in the queue
+        await this._startSend(t);
+        await t.done;
+      }
+    };
+    run().catch(() => {});
+    return items.length;
+  }
+
+  async _startSend(t) {
+    try {
+      const stat = await fs.promises.stat(t.filePath);
+      if (!stat.isFile()) throw new Error('Only files can be sent (not folders)');
+      if (stat.size > MAX_FILE_SIZE) throw new Error('File is larger than the 4 GB limit');
+      if (t.finished) return;
+      t.size = stat.size;
+      t.handle = await fs.promises.open(t.filePath, 'r');
+      if (t.finished) {
+        await t.handle.close().catch(() => {});
+        t.handle = null;
+        return;
+      }
+      t.status = 'pending';
+      if (!this._send({ type: 'file-offer', id: t.id, name: t.name, size: t.size })) {
+        throw new Error('Not connected');
+      }
+      this._publish(t, true);
+    } catch (err) {
+      this._finish(t, 'error', friendlyError(err));
+    }
+  }
+
+  cancel(id) {
+    const t = this.transfers.get(id);
+    if (!t || t.finished) return false;
+    if (t.status !== 'queued') this._send({ type: 'file-cancel', id });
+    this._finish(t, 'cancelled');
+    return true;
+  }
+
+  abortAll(reason) {
+    for (const t of Array.from(this.transfers.values())) {
+      this._finish(t, 'error', reason || 'Connection closed');
+    }
+  }
+
+  handleMessage(msg) {
+    if (!msg || typeof msg !== 'object' || !isValidId(msg.id)) return;
+    switch (msg.type) {
+      case 'file-offer':
+        this._onOffer(msg).catch(() => {});
+        break;
+      case 'file-accept':
+        this._onAccept(msg);
+        break;
+      case 'file-reject': {
+        const t = this.transfers.get(msg.id);
+        if (t && t.direction === 'send') {
+          this._finish(t, 'rejected', String(msg.reason || 'The other device declined the file'));
+        }
+        break;
+      }
+      case 'file-chunk':
+        this._onChunk(msg);
+        break;
+      case 'file-ack':
+        this._onAck(msg);
+        break;
+      case 'file-complete':
+        this._onComplete(msg);
+        break;
+      case 'file-done': {
+        const t = this.transfers.get(msg.id);
+        if (t && t.direction === 'send') {
+          if (msg.ok) {
+            t.transferred = t.size;
+            this._finish(t, 'done');
+          } else {
+            this._finish(t, 'error', String(msg.error || 'The other device reported an error'));
+          }
+        }
+        break;
+      }
+      case 'file-cancel': {
+        const t = this.transfers.get(msg.id);
+        if (t) this._finish(t, 'cancelled');
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // ---------------------------------------------------------------- receiving
+
+  async _onOffer(msg) {
+    const id = msg.id;
+    const reject = (reason) => this._send({ type: 'file-reject', id, reason });
+    if (this.transfers.has(id)) return;
+
+    const size = Number(msg.size);
+    if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE_SIZE) {
+      reject('Invalid or too large file (limit is 4 GB)');
+      return;
+    }
+    if (!this.isReceiveAllowed()) {
+      reject('File transfer is turned off on the receiving device');
+      return;
+    }
+    const activeReceives = Array.from(this.transfers.values()).filter(
+      (x) => x.direction === 'receive'
+    ).length;
+    if (activeReceives >= MAX_ACTIVE_RECEIVES) {
+      reject('Too many incoming transfers, try again in a moment');
+      return;
+    }
+
+    const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
+    try {
+      const dir = this.getSaveDir();
+      await fs.promises.mkdir(dir, { recursive: true });
+      const { handle, fullPath, fileName } = await createUniqueFile(dir, t.name);
+      if (t.finished) {
+        await handle.close().catch(() => {});
+        await fs.promises.unlink(fullPath).catch(() => {});
+        return;
+      }
+      t.handle = handle;
+      t.savedPath = fullPath;
+      t.name = fileName;
+      t.status = 'active';
+      this._send({ type: 'file-accept', id });
+      this._publish(t, true);
+    } catch (err) {
+      reject(friendlyError(err));
+      this._finish(t, 'error', friendlyError(err));
+    }
+  }
+
+  _onChunk(msg) {
+    const t = this.transfers.get(msg.id);
+    if (!t || t.direction !== 'receive' || t.finished) return;
+
+    t.queue = t.queue.then(async () => {
+      if (t.finished || !t.handle) return;
+      try {
+        if (msg.index !== t.nextIndex) throw new Error('Data arrived out of order');
+        if (typeof msg.data !== 'string') throw new Error('Invalid data');
+        const buf = Buffer.from(msg.data, 'base64');
+        if (buf.length === 0 || buf.length > MAX_CHUNK_BYTES) throw new Error('Invalid chunk size');
+        if (t.transferred + buf.length > t.size) throw new Error('Received more data than announced');
+        await t.handle.write(buf, 0, buf.length, t.transferred);
+        t.transferred += buf.length;
+        t.nextIndex += 1;
+        t.status = 'active';
+        this._send({ type: 'file-ack', id: t.id, index: msg.index, received: t.transferred });
+        this._publish(t);
+      } catch (err) {
+        this._send({ type: 'file-done', id: t.id, ok: false, error: friendlyError(err) });
+        this._finish(t, 'error', friendlyError(err));
+      }
+    });
+  }
+
+  _onComplete(msg) {
+    const t = this.transfers.get(msg.id);
+    if (!t || t.direction !== 'receive' || t.finished) return;
+
+    t.queue = t.queue.then(async () => {
+      if (t.finished) return;
+      if (t.transferred !== t.size) {
+        this._send({ type: 'file-done', id: t.id, ok: false, error: 'File size did not match' });
+        this._finish(t, 'error', 'File size did not match');
+        return;
+      }
+      try {
+        const handle = t.handle;
+        t.handle = null;
+        if (handle) await handle.close();
+        this._send({ type: 'file-done', id: t.id, ok: true });
+        this._finish(t, 'done');
+      } catch (err) {
+        this._send({ type: 'file-done', id: t.id, ok: false, error: friendlyError(err) });
+        this._finish(t, 'error', friendlyError(err));
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- sending
+
+  _onAccept(msg) {
+    const t = this.transfers.get(msg.id);
+    if (!t || t.direction !== 'send' || t.finished || t.status !== 'pending') return;
+    t.status = 'active';
+    this._publish(t, true);
+    this._pump(t);
+  }
+
+  _onAck(msg) {
+    const t = this.transfers.get(msg.id);
+    if (!t || t.direction !== 'send' || t.finished) return;
+    const received = Number(msg.received);
+    if (Number.isFinite(received) && received >= 0 && received <= t.size) {
+      t.transferred = Math.max(t.transferred, received);
+    }
+    t.inflight = Math.max(0, t.inflight - 1);
+    this._publish(t);
+    this._pump(t);
+  }
+
+  async _pump(t) {
+    if (t.pumping) return;
+    t.pumping = true;
+    try {
+      while (!t.finished && t.status === 'active' && t.inflight < WINDOW && t.sent < t.size) {
+        const len = Math.min(CHUNK_SIZE, t.size - t.sent);
+        const buf = Buffer.allocUnsafe(len);
+        const { bytesRead } = await t.handle.read(buf, 0, len, t.sent);
+        if (t.finished) break;
+        if (bytesRead === 0) throw new Error('The file changed while it was being sent');
+        const ok = this._send({
+          type: 'file-chunk',
+          id: t.id,
+          index: t.nextIndex,
+          data: buf.subarray(0, bytesRead).toString('base64'),
+        });
+        if (!ok) throw new Error('Connection lost');
+        t.nextIndex += 1;
+        t.sent += bytesRead;
+        t.inflight += 1;
+      }
+      if (!t.finished && t.status === 'active' && t.sent >= t.size && !t.completeSent) {
+        t.completeSent = true;
+        if (!this._send({ type: 'file-complete', id: t.id })) throw new Error('Connection lost');
+      }
+    } catch (err) {
+      this._send({ type: 'file-cancel', id: t.id });
+      this._finish(t, 'error', friendlyError(err));
+    } finally {
+      t.pumping = false;
+    }
+  }
+}
+
+module.exports = {
+  FileTransferEndpoint,
+  sanitizeFileName,
+  CHUNK_SIZE,
+  MAX_FILE_SIZE,
+};

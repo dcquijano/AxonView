@@ -1,0 +1,333 @@
+/**
+ * Browser / Android implementation of the VeloxDesk file transfer protocol
+ * (same messages as electron/fileTransfer.cjs). Used when the app runs in a
+ * web browser or the Android app, where there is no Node.js file access.
+ */
+
+export const CHUNK_SIZE = 256 * 1024;
+const WINDOW = 8;
+const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
+// Received files are kept in memory until saved, so the browser cap is lower.
+const MAX_RECEIVE_BYTES = 512 * 1024 * 1024;
+const PROGRESS_INTERVAL_MS = 120;
+const MAX_FILES_PER_BATCH = 100;
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+export function sanitizeFileName(name) {
+  let base = String(name || '').replace(/\\/g, '/').split('/').pop() || '';
+  base = base.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim();
+  if (!base || base === '.' || base === '..') base = 'file';
+  return base.slice(0, 180);
+}
+
+function makeId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isValidId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 64 && /^[\w-]+$/.test(id);
+}
+
+function triggerDownload(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 30000);
+}
+
+export class WebFileTransfer {
+  /**
+   * @param {object} opts
+   * @param {(msg: object) => boolean} opts.send
+   * @param {(evt: object) => void} opts.emit
+   * @param {() => boolean} [opts.canReceive]
+   * @param {(blob: Blob, name: string) => void} [opts.save]
+   */
+  constructor({ send, emit, canReceive = () => true, save = triggerDownload }) {
+    this.sendRaw = send;
+    this.emit = emit;
+    this.canReceive = canReceive;
+    this.save = save;
+    this.transfers = new Map();
+  }
+
+  _send(msg) {
+    try {
+      return this.sendRaw(msg) !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  _publish(t, force = false) {
+    const now = Date.now();
+    if (!force && now - t.lastEmit < PROGRESS_INTERVAL_MS) return;
+    t.lastEmit = now;
+    this.emit({
+      id: t.id,
+      direction: t.direction,
+      name: t.name,
+      size: t.size,
+      transferred: t.transferred,
+      status: t.status,
+      path: null,
+      error: t.error || null,
+    });
+  }
+
+  _newTransfer(direction, id, name, size) {
+    const t = {
+      id,
+      direction,
+      name,
+      size,
+      transferred: 0,
+      status: 'queued',
+      error: null,
+      finished: false,
+      lastEmit: 0,
+      nextIndex: 0,
+      inflight: 0,
+      sent: 0,
+      pumping: false,
+      completeSent: false,
+      chunks: [],
+      file: null,
+    };
+    t.done = new Promise((resolve) => {
+      t.resolveDone = resolve;
+    });
+    this.transfers.set(id, t);
+    return t;
+  }
+
+  _finish(t, status, error) {
+    if (t.finished) return;
+    t.finished = true;
+    t.status = status;
+    t.error = error || null;
+    t.chunks = [];
+    t.file = null;
+    this._publish(t, true);
+    this.transfers.delete(t.id);
+    t.resolveDone();
+  }
+
+  /** @param {File[]} files */
+  sendFiles(files) {
+    const items = Array.from(files || [])
+      .slice(0, MAX_FILES_PER_BATCH)
+      .map((file) => {
+        const t = this._newTransfer('send', makeId(), file.name, file.size);
+        t.file = file;
+        this._publish(t, true);
+        return t;
+      });
+
+    const run = async () => {
+      for (const t of items) {
+        if (t.finished) continue;
+        this._startSend(t);
+        await t.done;
+      }
+    };
+    run().catch(() => {});
+    return items.length;
+  }
+
+  _startSend(t) {
+    if (t.size > MAX_FILE_SIZE) {
+      this._finish(t, 'error', 'File is larger than the 4 GB limit');
+      return;
+    }
+    t.status = 'pending';
+    if (!this._send({ type: 'file-offer', id: t.id, name: t.name, size: t.size })) {
+      this._finish(t, 'error', 'Not connected');
+      return;
+    }
+    this._publish(t, true);
+  }
+
+  cancel(id) {
+    const t = this.transfers.get(id);
+    if (!t || t.finished) return false;
+    if (t.status !== 'queued') this._send({ type: 'file-cancel', id });
+    this._finish(t, 'cancelled');
+    return true;
+  }
+
+  abortAll(reason) {
+    for (const t of Array.from(this.transfers.values())) {
+      this._finish(t, 'error', reason || 'Connection closed');
+    }
+  }
+
+  handleMessage(msg) {
+    if (!msg || typeof msg !== 'object' || !isValidId(msg.id)) return;
+    const t = this.transfers.get(msg.id);
+    switch (msg.type) {
+      case 'file-offer':
+        this._onOffer(msg);
+        break;
+      case 'file-accept':
+        if (t && t.direction === 'send' && t.status === 'pending') {
+          t.status = 'active';
+          this._publish(t, true);
+          this._pump(t);
+        }
+        break;
+      case 'file-reject':
+        if (t && t.direction === 'send') {
+          this._finish(t, 'rejected', String(msg.reason || 'The other device declined the file'));
+        }
+        break;
+      case 'file-chunk':
+        this._onChunk(t, msg);
+        break;
+      case 'file-ack':
+        if (t && t.direction === 'send' && !t.finished) {
+          const received = Number(msg.received);
+          if (Number.isFinite(received) && received >= 0 && received <= t.size) {
+            t.transferred = Math.max(t.transferred, received);
+          }
+          t.inflight = Math.max(0, t.inflight - 1);
+          this._publish(t);
+          this._pump(t);
+        }
+        break;
+      case 'file-complete':
+        this._onComplete(t);
+        break;
+      case 'file-done':
+        if (t && t.direction === 'send') {
+          if (msg.ok) {
+            t.transferred = t.size;
+            this._finish(t, 'done');
+          } else {
+            this._finish(t, 'error', String(msg.error || 'The other device reported an error'));
+          }
+        }
+        break;
+      case 'file-cancel':
+        if (t) this._finish(t, 'cancelled');
+        break;
+      default:
+        break;
+    }
+  }
+
+  _onOffer(msg) {
+    const id = msg.id;
+    const reject = (reason) => this._send({ type: 'file-reject', id, reason });
+    if (this.transfers.has(id)) return;
+    const size = Number(msg.size);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      reject('Invalid file size');
+      return;
+    }
+    if (!this.canReceive()) {
+      reject('This app can send files to the PC but cannot receive files yet');
+      return;
+    }
+    if (size > MAX_RECEIVE_BYTES) {
+      reject('File is too large to receive in the browser (limit is 512 MB)');
+      return;
+    }
+    const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
+    t.status = 'active';
+    this._send({ type: 'file-accept', id });
+    this._publish(t, true);
+  }
+
+  _onChunk(t, msg) {
+    if (!t || t.direction !== 'receive' || t.finished) return;
+    try {
+      if (msg.index !== t.nextIndex) throw new Error('Data arrived out of order');
+      if (typeof msg.data !== 'string') throw new Error('Invalid data');
+      const bytes = base64ToBytes(msg.data);
+      if (bytes.length === 0 || bytes.length > 1024 * 1024) throw new Error('Invalid chunk size');
+      if (t.transferred + bytes.length > t.size) throw new Error('Received more data than announced');
+      t.chunks.push(bytes);
+      t.transferred += bytes.length;
+      t.nextIndex += 1;
+      this._send({ type: 'file-ack', id: t.id, index: msg.index, received: t.transferred });
+      this._publish(t);
+    } catch (err) {
+      this._send({ type: 'file-done', id: t.id, ok: false, error: err.message });
+      this._finish(t, 'error', err.message);
+    }
+  }
+
+  _onComplete(t) {
+    if (!t || t.direction !== 'receive' || t.finished) return;
+    if (t.transferred !== t.size) {
+      this._send({ type: 'file-done', id: t.id, ok: false, error: 'File size did not match' });
+      this._finish(t, 'error', 'File size did not match');
+      return;
+    }
+    try {
+      this.save(new Blob(t.chunks), t.name);
+      this._send({ type: 'file-done', id: t.id, ok: true });
+      this._finish(t, 'done');
+    } catch (err) {
+      this._send({ type: 'file-done', id: t.id, ok: false, error: err.message });
+      this._finish(t, 'error', err.message);
+    }
+  }
+
+  async _pump(t) {
+    if (t.pumping) return;
+    t.pumping = true;
+    try {
+      while (!t.finished && t.status === 'active' && t.inflight < WINDOW && t.sent < t.size) {
+        const end = Math.min(t.sent + CHUNK_SIZE, t.size);
+        const buffer = await t.file.slice(t.sent, end).arrayBuffer();
+        if (t.finished) break;
+        const bytes = new Uint8Array(buffer);
+        if (bytes.length === 0) throw new Error('The file changed while it was being sent');
+        const ok = this._send({
+          type: 'file-chunk',
+          id: t.id,
+          index: t.nextIndex,
+          data: bytesToBase64(bytes),
+        });
+        if (!ok) throw new Error('Connection lost');
+        t.nextIndex += 1;
+        t.sent += bytes.length;
+        t.inflight += 1;
+      }
+      if (!t.finished && t.status === 'active' && t.sent >= t.size && !t.completeSent) {
+        t.completeSent = true;
+        if (!this._send({ type: 'file-complete', id: t.id })) throw new Error('Connection lost');
+      }
+    } catch (err) {
+      this._send({ type: 'file-cancel', id: t.id });
+      this._finish(t, 'error', err.message || 'Transfer failed');
+    } finally {
+      t.pumping = false;
+    }
+  }
+}
