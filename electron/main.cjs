@@ -647,6 +647,17 @@ function registerIpcHandlers() {
     activeDisplayBounds = bounds || null;
   });
 
+  ipcMain.on('rd:flash-window', (_e, active) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (active) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.flashFrame(true);
+    } else {
+      mainWindow.flashFrame(false);
+    }
+  });
+
   ipcMain.on('rd:host-send-signal', (_e, msg) => {
     if (activeViewerWs) {
       sendJson(activeViewerWs, msg);
@@ -654,7 +665,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.on('rd:inject-input', (_e, evt) => {
-    if (allowRemoteControl && activeViewerWs) {
+    if (allowRemoteControl && (activeViewerWs || evt?.__internetAuthorized)) {
       inputController.handleEvent(evt, activeDisplayBounds);
     }
   });

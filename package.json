@@ -1,7 +1,7 @@
 {
   "name": "veloxdesk",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Fast, Secure & High-Performance Remote Desktop",
   "author": {
     "name": "Darius Q. Cumpio"
@@ -27,6 +27,7 @@
     "@capacitor/ios": "^9.2.1",
     "electron-updater": "^6.8.11",
     "lucide-react": "^0.511.0",
+    "peerjs": "^1.5.5",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "ws": "^8.23.4"

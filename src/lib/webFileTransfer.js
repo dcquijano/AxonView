@@ -66,11 +66,18 @@ export class WebFileTransfer {
    * @param {() => boolean} [opts.canReceive]
    * @param {(blob: Blob, name: string) => void} [opts.save]
    */
-  constructor({ send, emit, canReceive = () => true, save = triggerDownload }) {
+  constructor({
+    send,
+    emit,
+    canReceive = () => true,
+    save = triggerDownload,
+    chunkSize = CHUNK_SIZE,
+  }) {
     this.sendRaw = send;
     this.emit = emit;
     this.canReceive = canReceive;
     this.save = save;
+    this.chunkSize = chunkSize;
     this.transfers = new Map();
   }
 
@@ -303,7 +310,7 @@ export class WebFileTransfer {
     t.pumping = true;
     try {
       while (!t.finished && t.status === 'active' && t.inflight < WINDOW && t.sent < t.size) {
-        const end = Math.min(t.sent + CHUNK_SIZE, t.size);
+        const end = Math.min(t.sent + this.chunkSize, t.size);
         const buffer = await t.file.slice(t.sent, end).arrayBuffer();
         if (t.finished) break;
         const bytes = new Uint8Array(buffer);

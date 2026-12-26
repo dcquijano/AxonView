@@ -6,9 +6,12 @@ Created by **Darius Q. Cumpio**.
 
 ## Features
 
+- **Internet Mode (No Same Wi-Fi Needed!)** — connect from 4G/5G mobile data, another Wi-Fi network, or the Vercel web viewer using a 9-digit **Internet ID** + 6-digit **Session PIN** (WebRTC P2P via WSS signaling + STUN, with optional custom TURN relay for strict carrier NAT)
+- **LAN Mode (Same Wi-Fi)** — ultra-low-latency direct connection using the PC's LAN IP and port (`47890`)
 - Live screen streaming (WebRTC) of a whole display or a single application window
 - Remote mouse and keyboard control (Windows host), with touch control, right-click toggle, and a virtual keyboard on phones
 - **Accept / Reject connection approval** — when a device enters your valid 6-digit PIN, the host PC prompts you to Accept or Reject (with a 45-second auto-reject countdown; can be toggled off for unattended access)
+- **Session Chat** — real-time encrypted messaging directly inside the remote session (desktop, mobile, and web)
 - **File transfer** in both directions: drag & drop or browse, live progress bars, cancel, safe file names, and **Allow File Transfer** toggle
 - **Windows installer, uninstaller & auto-updater** — NSIS setup wizard with Start Menu/Desktop shortcuts, Windows Firewall rules (added on install, removed on uninstall), and `electron-updater` checks against GitHub Releases
 - **LAN health check** — open `http://<PC-IP>:47890` in a phone browser to verify Wi-Fi/firewall reachability
