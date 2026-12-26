@@ -35,11 +35,14 @@ class AppUpdater {
       });
     });
 
-    autoUpdater.on('update-not-available', () => {
+    autoUpdater.on('update-not-available', (info) => {
+      const current = app.getVersion();
+      const latest = info?.version || current;
       this.emit({
         status: 'not-available',
-        version: app.getVersion(),
-        message: 'You are on the latest version.',
+        version: current,
+        latestVersion: latest,
+        message: `You are on the latest version (installed: v${current}, latest on GitHub: v${latest}).`,
       });
     });
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Menu, X, Download, Monitor } from 'lucide-react';
-import { detectPlatform } from '../data/downloads';
+import { APP_VERSION, detectPlatform } from '../data/downloads';
 
 export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -32,6 +32,9 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
           </div>
           <span className="text-lg font-bold tracking-tight text-slate-900">
             Velox<span className="gradient-text-brand">Desk</span>
+          </span>
+          <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200/80">
+            v{APP_VERSION}
           </span>
         </a>
 

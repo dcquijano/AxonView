@@ -48,7 +48,14 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
             <PlatformLogo platform={name} className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-base font-semibold text-white">{name}</div>
+            <div className="flex items-center gap-2">
+              <div className="text-base font-semibold text-white">{name}</div>
+              {entry?.version && (
+                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-white/10 text-indigo-200">
+                  v{entry.version}
+                </span>
+              )}
+            </div>
             <div className="text-xs text-slate-300">{meta.detail}</div>
           </div>
         </div>

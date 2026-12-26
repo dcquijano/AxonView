@@ -31,6 +31,9 @@ import FileTransferPanel from './FileTransferPanel';
 import ChatBoxPanel from './ChatBoxPanel';
 import { WebFileTransfer } from '../lib/webFileTransfer';
 import {
+  APP_VERSION,
+} from '../data/downloads';
+import {
   PEER_PREFIX,
   INTERNET_CHUNK_SIZE,
   generateNineDigitId,
@@ -1847,8 +1850,11 @@ export default function RemoteDesktopWorkspace() {
                 <Smartphone className="w-5 h-5" />
               </div>
               <div>
-                <h1 className="text-base sm:text-lg font-bold text-slate-900">
-                  {isNativeMobile ? 'VeloxDesk Mobile Remote' : 'VeloxDesk Web Viewer'}
+                <h1 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <span>{isNativeMobile ? 'VeloxDesk Mobile Remote' : 'VeloxDesk Web Viewer'}</span>
+                  <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
+                    v{APP_VERSION}
+                  </span>
                 </h1>
                 <p className="text-xs text-slate-500">
                   Connect from mobile data, any Wi-Fi, or local LAN using your PC&apos;s 9-digit Internet ID and 6-digit PIN — no same Wi-Fi required.

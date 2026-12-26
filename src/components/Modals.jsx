@@ -108,7 +108,7 @@ export function DownloadModal({ platform, onClose }) {
   const meta = PLATFORMS[selectedPlatform] || PLATFORMS.Windows;
   const entry = manifest?.platforms?.[selectedPlatform];
   const available = Boolean(entry?.available);
-  const version = manifest?.version || '1.0.0';
+  const version = entry?.version || manifest?.version || '1.0.0';
 
   const copyCommand = () => {
     navigator.clipboard?.writeText(meta.buildCommand);

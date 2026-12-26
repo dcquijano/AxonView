@@ -86,12 +86,19 @@ export function formatBytes(bytes) {
   return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
-function emptyPlatforms() {
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+
+function extractVersion(name, fallback) {
+  const match = String(name || '').match(/(\d+\.\d+\.\d+)/);
+  return match ? match[1] : fallback;
+}
+
+function emptyPlatforms(version = APP_VERSION) {
   return {
-    Windows: { available: false, fileName: 'VeloxDesk-Setup-1.0.0.exe' },
-    macOS: { available: false, fileName: 'VeloxDesk-1.0.0.dmg' },
-    Android: { available: false, fileName: 'VeloxDesk-1.0.0.apk' },
-    iOS: { available: false, fileName: 'VeloxDesk-1.0.0.ipa' },
+    Windows: { available: false, fileName: `VeloxDesk-Setup-${version}.exe`, version },
+    macOS: { available: false, fileName: `VeloxDesk-${version}.dmg`, version },
+    Android: { available: false, fileName: `VeloxDesk-${version}.apk`, version },
+    iOS: { available: false, fileName: `VeloxDesk-${version}.ipa`, version },
   };
 }
 
@@ -115,7 +122,16 @@ async function fetchLocalManifest() {
     if (!res.ok || !contentType.includes('application/json')) return null;
     const data = await res.json();
     if (!data || !data.platforms) return null;
-    return { ...data, source: 'local' };
+    const platforms = { ...data.platforms };
+    for (const os of PLATFORM_ORDER) {
+      if (platforms[os]) {
+        platforms[os] = {
+          ...platforms[os],
+          version: platforms[os].version || extractVersion(platforms[os].fileName, data.version || APP_VERSION),
+        };
+      }
+    }
+    return { ...data, platforms, source: 'local' };
   } catch {
     return null;
   }
@@ -129,14 +145,15 @@ async function fetchGitHubManifest() {
     });
     if (!res.ok) return null;
     const release = await res.json();
-    const version = String(release.tag_name || '1.0.0').replace(/^v/i, '');
-    const platforms = emptyPlatforms();
+    const version = String(release.tag_name || APP_VERSION).replace(/^v/i, '');
+    const platforms = emptyPlatforms(version);
     for (const asset of release.assets || []) {
       const platform = matchAssetToPlatform(asset.name);
       if (!platform || platforms[platform].available) continue;
       platforms[platform] = {
         available: true,
         fileName: asset.name,
+        version: extractVersion(asset.name, version),
         url: asset.browser_download_url,
         size: asset.size,
         updatedAt: asset.updated_at,
