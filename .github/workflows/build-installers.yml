@@ -27,7 +27,7 @@ jobs:
         with:
           name: veloxdesk-windows
           path: |
-            release/VeloxDesk Setup *.exe
+            release/VeloxDesk*Setup*.exe
             release/*.blockmap
             release/latest.yml
 
@@ -69,7 +69,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon -Dorg.gradle.java.home="$JAVA_HOME"
       - name: Rename APK with version
         run: |
           VERSION=$(node -p "require('./package.json').version")

@@ -196,16 +196,24 @@ export function DownloadModal({ platform, onClose }) {
             </div>
           </div>
 
+          {!loading && manifest?.source === 'none' && !error && (
+            <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3.5 text-xs text-indigo-900 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold">No published GitHub Release found yet.</p>
+                <p>
+                  Run <strong>Build Installers</strong> in GitHub Actions (or push tag{' '}
+                  <span className="font-mono">v1.0.0</span>) to automatically build and publish
+                  Windows, macOS, Android, and iOS downloads here on Vercel.
+                </p>
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-800 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p>Could not load the installer list from this page.</p>
-                <p>
-                  Open the website from the dev server (<span className="font-mono">npm.cmd run dev</span>{' '}
-                  → http://localhost:5173) to download installers.
-                </p>
-              </div>
+              <p>Could not check for installers right now. Try refreshing or open GitHub Releases below.</p>
             </div>
           )}
 
@@ -246,33 +254,29 @@ export function DownloadModal({ platform, onClose }) {
                 <div className="rounded-xl border border-slate-200 p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                     <Wrench className="w-4 h-4 text-indigo-600" />
-                    {meta.githubHosted
-                      ? `Get or build the ${selectedPlatform} installer`
-                      : `How to build the ${selectedPlatform} installer`}
+                    Get or build the {selectedPlatform} installer
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">{meta.buildNote}</p>
-                  {meta.githubHosted && (
-                    <div className="flex flex-wrap gap-2 pt-0.5">
-                      <a
-                        href={GITHUB_RELEASES_URL}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        GitHub Releases
-                      </a>
-                      <a
-                        href={GITHUB_ACTIONS_URL}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        GitHub Actions Builds
-                      </a>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap gap-2 pt-0.5">
+                    <a
+                      href={manifest?.releaseUrl || GITHUB_RELEASES_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      GitHub Releases
+                    </a>
+                    <a
+                      href={GITHUB_ACTIONS_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      GitHub Actions Builds
+                    </a>
+                  </div>
                   <div className="flex items-center gap-2">
                     <code className="flex-1 rounded-lg bg-slate-900 text-slate-100 text-xs px-3 py-2 font-mono overflow-x-auto whitespace-nowrap">
                       {meta.buildCommand}

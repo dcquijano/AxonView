@@ -13,7 +13,7 @@ import path from 'node:path';
 const PLATFORM_SOURCES = {
   Windows: {
     dirs: ['release'],
-    pattern: /^VeloxDesk Setup .+\.exe$/i,
+    pattern: /^VeloxDesk[ -]Setup[ -].+\.exe$/i,
     exclude: /uninstaller/i,
     publicName: (v) => `VeloxDesk-Setup-${v}.exe`,
     mime: 'application/vnd.microsoft.portable-executable',

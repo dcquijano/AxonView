@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export const GITHUB_RELEASES_URL = 'https://github.com/dcquijano/VeloxDesk/releases';
-export const GITHUB_ACTIONS_URL = 'https://github.com/dcquijano/VeloxDesk/actions';
+export const GITHUB_REPO = 'dcquijano/VeloxDesk';
+export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+export const GITHUB_ACTIONS_URL = `https://github.com/${GITHUB_REPO}/actions`;
+export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
 export const PLATFORM_ORDER = ['Windows', 'macOS', 'Android', 'iOS'];
 
@@ -16,7 +18,8 @@ export const PLATFORMS = {
       'Allow VeloxDesk through Windows Firewall on Private networks so other devices can connect.',
     ],
     buildCommand: 'npm.cmd run electron:build',
-    buildNote: 'Run on Windows. Produces release\\VeloxDesk Setup <version>.exe.',
+    buildNote: 'Run on Windows to produce release\\VeloxDesk-Setup-<version>.exe, or download from GitHub Releases.',
+    githubHosted: true,
   },
   macOS: {
     detail: 'Apple Silicon & Intel',
@@ -29,7 +32,7 @@ export const PLATFORMS = {
     ],
     buildCommand: 'npm run electron:build:mac',
     buildNote:
-      'Apple only allows .dmg files to be built on macOS. You can run this command on a Mac, or run the "Build Installers" workflow in GitHub Actions to build and download the .dmg automatically (then copy it into release/ if hosting locally).',
+      'Apple only allows .dmg files to be built on macOS. Run this on a Mac, or download from GitHub Releases / Actions.',
     githubHosted: true,
   },
   Android: {
@@ -43,20 +46,21 @@ export const PLATFORMS = {
     ],
     buildCommand: 'npm.cmd run android:build',
     buildNote:
-      'Needs the Android SDK (Platform 37 + Build-Tools). Easiest: open the android folder in Android Studio once so it installs them, then run the command.',
+      'Needs the Android SDK (Platform 37) and JDK 21, or download the built .apk from GitHub Releases.',
+    githubHosted: true,
   },
   iOS: {
     detail: 'iPhone & iPad (iOS 14+)',
     fileType: '.ipa package',
     role: 'Viewer with touch control',
     installSteps: [
-      'iOS does not allow installing apps from a website link.',
-      'Install through a TestFlight invite, or sideload the .ipa with AltStore or Sideloadly.',
+      'iOS does not allow installing apps directly from a website link.',
+      'Install through TestFlight, or sideload the .ipa with AltStore or Sideloadly.',
       "Open VeloxDesk and enter your PC's LAN IP address and session PIN.",
     ],
     buildCommand: 'npm install && npm run ios:sync && npm run ios:open',
     buildNote:
-      'iOS apps require Xcode on macOS. Push a release tag (or trigger "Build Installers" in GitHub Actions) to produce an unsigned VeloxDesk.ipa you can sideload via AltStore / Sideloadly, or open the ios folder in Xcode on a Mac to publish to TestFlight.',
+      'iOS apps require Xcode on macOS. Download the unsigned .ipa from GitHub Releases (for AltStore / Sideloadly), or open the ios folder in Xcode on a Mac.',
     githubHosted: true,
   },
 };
@@ -82,22 +86,112 @@ export function formatBytes(bytes) {
   return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
-// Shared across components so the manifest is fetched once per page load.
+function emptyPlatforms() {
+  return {
+    Windows: { available: false, fileName: 'VeloxDesk-Setup-1.0.0.exe' },
+    macOS: { available: false, fileName: 'VeloxDesk-1.0.0.dmg' },
+    Android: { available: false, fileName: 'VeloxDesk-1.0.0.apk' },
+    iOS: { available: false, fileName: 'VeloxDesk-1.0.0.ipa' },
+  };
+}
+
+function matchAssetToPlatform(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.exe') && !lower.includes('uninstaller') && !lower.includes('blockmap')) {
+    return 'Windows';
+  }
+  if (lower.endsWith('.dmg')) return 'macOS';
+  if (lower.endsWith('.apk') && !lower.includes('unsigned')) return 'Android';
+  if (lower.endsWith('.ipa')) return 'iOS';
+  return null;
+}
+
+async function fetchLocalManifest() {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}downloads/manifest.json`, {
+      cache: 'no-store',
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) return null;
+    const data = await res.json();
+    if (!data || !data.platforms) return null;
+    return { ...data, source: 'local' };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGitHubManifest() {
+  try {
+    const res = await fetch(GITHUB_LATEST_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const release = await res.json();
+    const version = String(release.tag_name || '1.0.0').replace(/^v/i, '');
+    const platforms = emptyPlatforms();
+    for (const asset of release.assets || []) {
+      const platform = matchAssetToPlatform(asset.name);
+      if (!platform || platforms[platform].available) continue;
+      platforms[platform] = {
+        available: true,
+        fileName: asset.name,
+        url: asset.browser_download_url,
+        size: asset.size,
+        updatedAt: asset.updated_at,
+        source: 'github',
+      };
+    }
+    return {
+      version,
+      generatedAt: release.published_at || new Date().toISOString(),
+      source: 'github',
+      releaseUrl: release.html_url || GITHUB_RELEASES_URL,
+      platforms,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Shared across components so manifests are fetched once per page load.
 let manifestPromise = null;
+
+async function loadCombinedManifest() {
+  const local = await fetchLocalManifest();
+  const hasAllLocal = local && PLATFORM_ORDER.every((os) => local.platforms?.[os]?.available);
+  if (hasAllLocal) return local;
+
+  const github = await fetchGitHubManifest();
+  if (local && github) {
+    // Prefer locally served files on localhost, fill missing OS (e.g. macOS/iOS) from GitHub Releases.
+    const merged = { ...local.platforms };
+    for (const os of PLATFORM_ORDER) {
+      if (!merged[os]?.available && github.platforms?.[os]?.available) {
+        merged[os] = github.platforms[os];
+      }
+    }
+    return { ...local, platforms: merged, releaseUrl: github.releaseUrl };
+  }
+  if (local) return local;
+  if (github) return github;
+
+  return {
+    version: '1.0.0',
+    generatedAt: new Date().toISOString(),
+    source: 'none',
+    releaseUrl: GITHUB_RELEASES_URL,
+    platforms: emptyPlatforms(),
+  };
+}
 
 function fetchManifest(force = false) {
   if (!manifestPromise || force) {
-    manifestPromise = fetch(`${import.meta.env.BASE_URL}downloads/manifest.json`, {
-      cache: 'no-store',
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .catch((err) => {
-        manifestPromise = null; // allow retry
-        throw err;
-      });
+    manifestPromise = loadCombinedManifest().catch((err) => {
+      manifestPromise = null;
+      throw err;
+    });
   }
   return manifestPromise;
 }
