@@ -23,6 +23,8 @@ import {
   Send,
   Smartphone,
   FileUp,
+  History,
+  MessageSquare,
   UserCheck,
   UserX,
   DownloadCloud,
@@ -32,7 +34,12 @@ import {
 import { openSelectedSource, stopStream } from '../lib/shareSource';
 import { useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
 import LanPairing from './LanPairing';
-import { SessionHistory, ClipboardTools } from './SessionTools';
+import {
+  ToolModal,
+  useSessionHistory,
+  SessionHistoryContent,
+  ClipboardTools,
+} from './SessionTools';
 import FileTransferPanel from './FileTransferPanel';
 import ChatBoxPanel from './ChatBoxPanel';
 import { WebFileTransfer, getTransferRoute, MAX_RECEIVE_BYTES } from '../lib/webFileTransfer';
@@ -137,6 +144,9 @@ export default function RemoteDesktopWorkspace() {
 
   // Session chat
   const [chatMessages, setChatMessages] = useState([]);
+  const [openToolModal, setOpenToolModal] = useState(null); // null | 'files' | 'chat' | 'history'
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const seenIncomingChatRef = useRef(0);
 
   // Host incoming connection approval (Accept / Reject)
   const [incomingRequest, setIncomingRequest] = useState(null);
@@ -1392,6 +1402,23 @@ export default function RemoteDesktopWorkspace() {
   const activeHostViewer = connectedViewer || internetHostViewer;
   useAdaptiveVideo(() => hostPcRef.current || internetHostCallRef.current?.peerConnection, Boolean(activeHostViewer));
   const hostUsesInternet = !connectedViewer && Boolean(internetHostViewer);
+  const sessionHistory = useSessionHistory({
+    hostName: viewerStatus === 'connected' ? remoteHostName : '',
+    viewerName: activeHostViewer && !switching ? activeHostViewer.name : '',
+  });
+  const activeTransferCount = fileTransfers.filter((t) =>
+    ['queued', 'pending', 'active'].includes(t.status)
+  ).length;
+
+  useEffect(() => {
+    const incomingCount = chatMessages.filter((m) => !m.self).length;
+    if (openToolModal === 'chat') {
+      setUnreadChatCount(0);
+    } else if (incomingCount > seenIncomingChatRef.current) {
+      setUnreadChatCount((n) => n + (incomingCount - seenIncomingChatRef.current));
+    }
+    seenIncomingChatRef.current = incomingCount;
+  }, [chatMessages, openToolModal]);
 
   const fileTargets = [];
   if (linkReady) fileTargets.push({ id: 'viewer', label: 'To remote PC' });
@@ -2215,39 +2242,94 @@ export default function RemoteDesktopWorkspace() {
                 clear={() => setClipboardOffer(null)} />
             )}
 
-            {(isElectron || activeFileTarget || fileTransfers.length > 0) && <FileTransferPanel
-              targets={fileTargets}
-              activeTarget={activeFileTarget}
-              onChangeTarget={setFileTarget}
-              targetLabel={fileTargetLabel}
-              transfers={fileTransfers}
-              onSendFiles={handleSendFiles}
-              route={fileRoute}
-              isNativeMobile={isNativeMobile}
-              onBrowse={fileRoute.useNativePicker ? () => api.pickAndSendFiles(activeFileTarget) : undefined}
-              onCancel={handleCancelFile}
-              onReveal={(p) => api?.revealFile(p)}
-              onOpenFolder={() => api?.openReceivedFolder()}
-              onClear={handleClearFinished}
-              isElectron={isElectron}
-              receiveEnabled={hostInfo?.allowFileTransfer !== false}
-            />}
+            {/* Quick Tools Bar (opens File Transfer, Session Chat & Session History modals) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => setOpenToolModal('files')}
+                className="flex items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 shadow-xs px-4 py-3 text-left transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                    <FileUp className="w-4 h-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-slate-900 truncate">
+                      File Transfer
+                    </span>
+                    <span className="block text-[11px] text-slate-500 truncate">
+                      {activeFileTarget ? 'Ready to send & receive' : 'Open transfer window'}
+                    </span>
+                  </span>
+                </span>
+                {activeTransferCount > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[11px] font-bold shrink-0">
+                    {activeTransferCount}
+                  </span>
+                ) : fileTransfers.length > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
+                    {fileTransfers.length}
+                  </span>
+                ) : null}
+              </button>
 
-            <SessionHistory
-              hostName={viewerStatus === 'connected' ? remoteHostName : ''}
-              viewerName={activeHostViewer && !switching ? activeHostViewer.name : ''} />
+              <button
+                type="button"
+                onClick={() => {
+                  setUnreadChatCount(0);
+                  setOpenToolModal('chat');
+                }}
+                className="flex items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 shadow-xs px-4 py-3 text-left transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                    <MessageSquare className="w-4 h-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-slate-900 truncate">
+                      Session Chat
+                    </span>
+                    <span className="block text-[11px] text-slate-500 truncate">
+                      {activeFileTarget ? 'Chat with connected device' : 'Waiting for connection'}
+                    </span>
+                  </span>
+                </span>
+                {unreadChatCount > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-[#f43e63] text-white text-[11px] font-bold shrink-0">
+                    {unreadChatCount}
+                  </span>
+                ) : chatMessages.length > 0 ? (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
+                    {chatMessages.length}
+                  </span>
+                ) : null}
+              </button>
 
-            {!isElectron && (activeFileTarget || chatMessages.length > 0) && (
-              <ChatBoxPanel
-                targets={fileTargets}
-                activeTarget={activeFileTarget}
-                onChangeTarget={setFileTarget}
-                targetLabel={fileTargetLabel}
-                messages={chatMessages}
-                onSendMessage={handleSendChat}
-                onClearMessages={handleClearChat}
-              />
-            )}
+              <button
+                type="button"
+                onClick={() => setOpenToolModal('history')}
+                className="flex items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 shadow-xs px-4 py-3 text-left transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                    <History className="w-4 h-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-slate-900 truncate">
+                      Session History
+                    </span>
+                    <span className="block text-[11px] text-slate-500 truncate">
+                      {sessionHistory.enabled ? 'Saved locally on device' : 'Off (click to manage)'}
+                    </span>
+                  </span>
+                </span>
+                {sessionHistory.rows.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
+                    {sessionHistory.rows.length}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Host Controls (Electron PC only) */}
@@ -2451,19 +2533,69 @@ export default function RemoteDesktopWorkspace() {
               </div>
             </div>
 
-            <ChatBoxPanel
-              targets={fileTargets}
-              activeTarget={activeFileTarget}
-              onChangeTarget={setFileTarget}
-              targetLabel={fileTargetLabel}
-              messages={chatMessages}
-              onSendMessage={handleSendChat}
-              onClearMessages={handleClearChat}
-            />
             </div>
           )}
         </div>
       </div>
+
+      {/* File Transfer Modal */}
+      <ToolModal
+        open={openToolModal === 'files'}
+        title="File Transfer"
+        icon={FileUp}
+        onClose={() => setOpenToolModal(null)}
+        maxWidth="max-w-xl"
+      >
+        <FileTransferPanel
+          inModal
+          targets={fileTargets}
+          activeTarget={activeFileTarget}
+          onChangeTarget={setFileTarget}
+          targetLabel={fileTargetLabel}
+          transfers={fileTransfers}
+          onSendFiles={handleSendFiles}
+          route={fileRoute}
+          isNativeMobile={isNativeMobile}
+          onBrowse={fileRoute.useNativePicker ? () => api.pickAndSendFiles(activeFileTarget) : undefined}
+          onCancel={handleCancelFile}
+          onReveal={(p) => api?.revealFile(p)}
+          onOpenFolder={() => api?.openReceivedFolder()}
+          onClear={handleClearFinished}
+          isElectron={isElectron}
+          receiveEnabled={hostInfo?.allowFileTransfer !== false}
+        />
+      </ToolModal>
+
+      {/* Session Chat Modal */}
+      <ToolModal
+        open={openToolModal === 'chat'}
+        title="Session Chat"
+        icon={MessageSquare}
+        onClose={() => setOpenToolModal(null)}
+        maxWidth="max-w-xl"
+      >
+        <ChatBoxPanel
+          inModal
+          targets={fileTargets}
+          activeTarget={activeFileTarget}
+          onChangeTarget={setFileTarget}
+          targetLabel={fileTargetLabel}
+          messages={chatMessages}
+          onSendMessage={handleSendChat}
+          onClearMessages={handleClearChat}
+        />
+      </ToolModal>
+
+      {/* Session History Modal */}
+      <ToolModal
+        open={openToolModal === 'history'}
+        title="Session History"
+        icon={History}
+        onClose={() => setOpenToolModal(null)}
+        maxWidth="max-w-lg"
+      >
+        <SessionHistoryContent history={sessionHistory} />
+      </ToolModal>
 
       {/* Incoming Connection Accept / Reject Modal */}
       {incomingRequest && (

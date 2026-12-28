@@ -17,6 +17,7 @@ export default function ChatBoxPanel({
   messages,
   onSendMessage,
   onClearMessages,
+  inModal = false,
 }) {
   const [draft, setDraft] = useState('');
   const [open, setOpen] = useState(true);
@@ -57,30 +58,38 @@ export default function ChatBoxPanel({
   };
 
   return (
-    <div className="rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
-      <div className="p-4 sm:px-5 sm:py-4 flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-2 text-left cursor-pointer"
-        >
-          <MessageSquare className="w-4 h-4 text-indigo-600 shrink-0" />
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-bold text-slate-900">Session Chat</h2>
-              {unread > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-[#f43e63] text-white text-[10px] font-bold">
-                  {unread}
-                </span>
-              )}
+    <div className={inModal ? 'space-y-3' : 'rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden'}>
+      <div className={inModal ? 'flex flex-wrap items-center justify-between gap-3' : 'p-4 sm:px-5 sm:py-4 flex flex-wrap items-center justify-between gap-3'}>
+        {inModal ? (
+          <p className="text-xs text-slate-500">
+            {enabled
+              ? `Chat directly with ${targetLabel || 'the connected device'} over this session.`
+              : 'Connect to a PC (or have a viewer connect to this PC) to chat.'}
+          </p>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="flex items-center gap-2 text-left cursor-pointer"
+          >
+            <MessageSquare className="w-4 h-4 text-indigo-600 shrink-0" />
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900">Session Chat</h2>
+                {unread > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#f43e63] text-white text-[10px] font-bold">
+                    {unread}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {enabled
+                  ? `Chat directly with ${targetLabel || 'the connected device'} over this session.`
+                  : 'Connect to a PC (or have a viewer connect to this PC) to chat.'}
+              </p>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {enabled
-                ? `Chat directly with ${targetLabel || 'the connected device'} over this session.`
-                : 'Connect to a PC (or have a viewer connect to this PC) to chat.'}
-            </p>
-          </div>
-        </button>
+          </button>
+        )}
 
         <div className="flex items-center gap-2">
           {targets.length > 1 && (
@@ -114,22 +123,24 @@ export default function ChatBoxPanel({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
-            aria-label={open ? 'Collapse chat' : 'Expand chat'}
-          >
-            {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </button>
+          {!inModal && (
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              aria-label={open ? 'Collapse chat' : 'Expand chat'}
+            >
+              {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+          )}
         </div>
       </div>
 
-      {open && (
-        <div className="border-t border-slate-100 px-4 sm:px-5 pb-4 pt-3 space-y-3">
+      {(inModal || open) && (
+        <div className={inModal ? 'space-y-3' : 'border-t border-slate-100 px-4 sm:px-5 pb-4 pt-3 space-y-3'}>
           <div
             ref={listRef}
-            className="h-56 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-2.5"
+            className={`${inModal ? 'h-72 sm:h-80' : 'h-56'} overflow-y-auto rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-2.5`}
           >
             {visibleMessages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-1.5">

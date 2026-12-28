@@ -154,6 +154,7 @@ export default function FileTransferPanel({
   isNativeMobile,
   route,
   receiveEnabled = true,
+  inModal = false,
 }) {
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
@@ -201,14 +202,16 @@ export default function FileTransferPanel({
   };
 
   return (
-    <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
+    <div className={inModal ? 'space-y-4' : 'rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4'}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <FileUp className="w-4 h-4 text-indigo-600" />
-            File Transfer
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
+          {!inModal && (
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <FileUp className="w-4 h-4 text-indigo-600" />
+              File Transfer
+            </h2>
+          )}
+          <p className={`text-xs text-slate-500 ${inModal ? '' : 'mt-0.5'}`}>
             {!activeTarget
               ? 'Connect to another device to send files.'
               : enabled
