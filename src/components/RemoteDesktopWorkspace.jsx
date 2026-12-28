@@ -125,7 +125,9 @@ export default function RemoteDesktopWorkspace() {
   const [remoteHostName, setRemoteHostName] = useState('');
   const [remoteAllowsControl, setRemoteAllowsControl] = useState(true);
   const [controlActive, setControlActive] = useState(true);
-  const [touchRightClick, setTouchRightClick] = useState(false);
+  const [touchButton, setTouchButton] = useState(0); // 0=left, 1=middle, 2=right
+  const [stickyMods, setStickyMods] = useState({ ctrl: false, alt: false, shift: false, win: false });
+  const [showFnKeys, setShowFnKeys] = useState(false);
   const [showVirtualKeyboard, setShowVirtualKeyboard] = useState(isNativeMobile);
   const [textInput, setTextInput] = useState('');
   const [remoteSourceInfo, setRemoteSourceInfo] = useState({ kind: 'screen', name: '' });
@@ -218,6 +220,9 @@ export default function RemoteDesktopWorkspace() {
   const remoteVideoRef = useRef(null);
   const viewportBoxRef = useRef(null);
   const lastMoveSentRef = useRef(0);
+  const lastTouchScrollRef = useRef(null);
+  const lastPointerCoordsRef = useRef(null);
+  const touchActiveButtonRef = useRef(null);
 
   useEffect(() => {
     sourcesRef.current = sources;
@@ -1310,37 +1315,81 @@ export default function RemoteDesktopWorkspace() {
   };
 
   const handleVideoWheel = (e) => {
-    sendControlEvent({ kind: 'wheel', deltaY: e.deltaY });
+    sendControlEvent({ kind: 'wheel', deltaY: e.deltaY, deltaX: e.deltaX || 0 });
   };
 
-  // Touch-to-mouse handlers for Android phone/tablet control
+  // Touch-to-mouse handlers (1-finger move/click/drag, 2-finger scroll) for phones & tablets
   const handleVideoTouchStart = (e) => {
+    if (e.touches.length === 2) {
+      // Cancel any in-progress tap/drag when starting a 2-finger scroll.
+      if (touchActiveButtonRef.current !== null) {
+        sendControlEvent({ kind: 'mouseup', button: touchActiveButtonRef.current });
+        touchActiveButtonRef.current = null;
+      }
+      lastTouchScrollRef.current = {
+        x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+        y: (e.touches[0].clientY + e.touches[1].clientY) / 2,
+      };
+      return;
+    }
     if (e.touches.length !== 1) return;
     const touch = e.touches[0];
     const coords = getNormalizedVideoCoords(touch.clientX, touch.clientY, remoteVideoRef.current);
     if (!coords) return;
-    const btn = touchRightClick ? 2 : 0;
+    lastPointerCoordsRef.current = coords;
+    const btn = touchButton;
+    touchActiveButtonRef.current = btn;
     sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: btn });
   };
 
   const handleVideoTouchMove = (e) => {
+    if (e.touches.length === 2 && lastTouchScrollRef.current) {
+      const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const dx = lastTouchScrollRef.current.x - cx;
+      const dy = lastTouchScrollRef.current.y - cy;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        lastTouchScrollRef.current = { x: cx, y: cy };
+        sendControlEvent({ kind: 'wheel', deltaY: dy * 3, deltaX: dx * 3 });
+      }
+      return;
+    }
     if (e.touches.length !== 1) return;
     const now = performance.now();
     if (now - lastMoveSentRef.current < 16) return;
     const touch = e.touches[0];
     const coords = getNormalizedVideoCoords(touch.clientX, touch.clientY, remoteVideoRef.current);
     if (!coords) return;
+    lastPointerCoordsRef.current = coords;
     lastMoveSentRef.current = now;
     sendControlEvent({ kind: 'mousemove', nx: coords.nx, ny: coords.ny });
   };
 
   const handleVideoTouchEnd = () => {
-    const btn = touchRightClick ? 2 : 0;
-    sendControlEvent({ kind: 'mouseup', button: btn });
-    if (touchRightClick) setTouchRightClick(false);
+    lastTouchScrollRef.current = null;
+    if (touchActiveButtonRef.current !== null) {
+      sendControlEvent({ kind: 'mouseup', button: touchActiveButtonRef.current });
+      touchActiveButtonRef.current = null;
+      if (touchButton !== 0) setTouchButton(0);
+    }
+  };
+
+  const sendDoubleClick = () => {
+    const coords = lastPointerCoordsRef.current || { nx: 0.5, ny: 0.5 };
+    sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: 0 });
+    setTimeout(() => sendControlEvent({ kind: 'mouseup', button: 0 }), 25);
+    setTimeout(() => sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: 0 }), 80);
+    setTimeout(() => sendControlEvent({ kind: 'mouseup', button: 0 }), 105);
+  };
+
+  const isEditableTarget = (target) => {
+    if (!target || typeof target.tagName !== 'string') return false;
+    const tag = target.tagName.toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
   };
 
   const handleVideoKeyDown = (e) => {
+    if (isEditableTarget(e.target)) return;
     if (
       viewerStatus !== 'connected' ||
       !controlActive ||
@@ -1354,6 +1403,7 @@ export default function RemoteDesktopWorkspace() {
   };
 
   const handleVideoKeyUp = (e) => {
+    if (isEditableTarget(e.target)) return;
     if (
       viewerStatus !== 'connected' ||
       !controlActive ||
@@ -1366,12 +1416,44 @@ export default function RemoteDesktopWorkspace() {
     sendControlEvent({ kind: 'keyup', code: e.code, keyCode: e.keyCode });
   };
 
-  const sendSpecialKey = (code, keyCode) => {
-    sendControlEvent({ kind: 'keydown', code, keyCode });
+  const MOD_KEYS = [
+    { key: 'ctrl', label: 'Ctrl', code: 'ControlLeft', keyCode: 17 },
+    { key: 'alt', label: 'Alt', code: 'AltLeft', keyCode: 18 },
+    { key: 'shift', label: 'Shift', code: 'ShiftLeft', keyCode: 16 },
+    { key: 'win', label: 'Win', code: 'MetaLeft', keyCode: 91 },
+  ];
+
+  const sendKeyCombo = (keys) => {
+    keys.forEach((k) => sendControlEvent({ kind: 'keydown', code: k.code, keyCode: k.keyCode }));
     setTimeout(() => {
-      sendControlEvent({ kind: 'keyup', code, keyCode });
-    }, 30);
+      [...keys].reverse().forEach((k) =>
+        sendControlEvent({ kind: 'keyup', code: k.code, keyCode: k.keyCode })
+      );
+    }, 35);
   };
+
+  const sendSpecialKey = (code, keyCode) => {
+    const activeMods = MOD_KEYS.filter((m) => stickyMods[m.key]);
+    if (activeMods.length > 0) {
+      sendKeyCombo([...activeMods, { code, keyCode }]);
+      setStickyMods({ ctrl: false, alt: false, shift: false, win: false });
+      return;
+    }
+    sendKeyCombo([{ code, keyCode }]);
+  };
+
+  const toggleStickyMod = (key) => {
+    setStickyMods((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  // Prevent stuck keys or mouse buttons if the viewer window loses focus mid-session.
+  useEffect(() => {
+    if (viewerStatus !== 'connected') return undefined;
+    const onBlur = () => sendControlEvent({ kind: 'release-all' });
+    window?.addEventListener?.('blur', onBlur);
+    return () => window?.removeEventListener?.('blur', onBlur);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewerStatus, controlActive, remoteAllowsControl, remoteSourceInfo.kind]);
 
   const handleSendText = (e) => {
     e.preventDefault();
@@ -2105,15 +2187,37 @@ export default function RemoteDesktopWorkspace() {
 
                       <button
                         type="button"
-                        onClick={() => setTouchRightClick(!touchRightClick)}
+                        onClick={() => setTouchButton((b) => (b === 2 ? 0 : 2))}
                         className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                          touchRightClick
+                          touchButton === 2
                             ? 'bg-purple-600 text-white'
                             : 'bg-slate-800 text-slate-300 hover:text-white'
                         }`}
                         title="Next tap performs a right-click"
                       >
                         Right-Click
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTouchButton((b) => (b === 1 ? 0 : 1))}
+                        className={`hidden sm:inline-flex px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                          touchButton === 1
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                        title="Next tap performs a middle-click"
+                      >
+                        Middle
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={sendDoubleClick}
+                        className="px-2.5 py-1 rounded-md font-medium bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                        title="Double-click at the last tapped spot"
+                      >
+                        2× Click
                       </button>
 
                       <button
@@ -2195,15 +2299,68 @@ export default function RemoteDesktopWorkspace() {
               )}
               {viewerStatus === 'connected' && showVirtualKeyboard && (
                 <div className="bg-slate-900 border-t border-slate-800 p-3 space-y-2.5">
+                  {remoteSourceInfo.kind !== 'screen' && (
+                    <p className="text-[11px] text-amber-300">
+                      This host is sharing a single window (view-only). Ask the host to select a full <strong>Screen</strong> for mouse and keyboard control.
+                    </p>
+                  )}
+
+                  {/* Sticky modifier toggles (Ctrl / Alt / Shift / Win) + quick combos */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {MOD_KEYS.map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => toggleStickyMod(m.key)}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                          stickyMods[m.key]
+                            ? 'bg-indigo-600 text-white ring-1 ring-indigo-300'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                        }`}
+                        title={`Toggle ${m.label} for next key`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                    <span className="text-slate-700 mx-0.5">|</span>
+                    {[
+                      { label: 'Ctrl+C', keys: [{ code: 'ControlLeft', keyCode: 17 }, { code: 'KeyC', keyCode: 67 }] },
+                      { label: 'Ctrl+V', keys: [{ code: 'ControlLeft', keyCode: 17 }, { code: 'KeyV', keyCode: 86 }] },
+                      { label: 'Ctrl+X', keys: [{ code: 'ControlLeft', keyCode: 17 }, { code: 'KeyX', keyCode: 88 }] },
+                      { label: 'Ctrl+Z', keys: [{ code: 'ControlLeft', keyCode: 17 }, { code: 'KeyZ', keyCode: 90 }] },
+                      { label: 'Ctrl+A', keys: [{ code: 'ControlLeft', keyCode: 17 }, { code: 'KeyA', keyCode: 65 }] },
+                      { label: 'Alt+Tab', keys: [{ code: 'AltLeft', keyCode: 18 }, { code: 'Tab', keyCode: 9 }] },
+                      { label: 'Win+D', keys: [{ code: 'MetaLeft', keyCode: 91 }, { code: 'KeyD', keyCode: 68 }] },
+                      { label: 'Task Mgr', keys: [{ code: 'ControlLeft', keyCode: 17 }, { code: 'ShiftLeft', keyCode: 16 }, { code: 'Escape', keyCode: 27 }] },
+                    ].map((combo) => (
+                      <button
+                        key={combo.label}
+                        type="button"
+                        onClick={() => sendKeyCombo(combo.keys)}
+                        className="px-2 py-1.5 rounded-md bg-slate-800/90 hover:bg-slate-700 text-[11px] font-medium text-indigo-200 cursor-pointer"
+                      >
+                        {combo.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Navigation & editing keys */}
                   <div className="flex flex-wrap gap-1.5">
                     {[
                       { label: 'Esc', code: 'Escape', keyCode: 27 },
                       { label: 'Tab', code: 'Tab', keyCode: 9 },
                       { label: 'Enter', code: 'Enter', keyCode: 13 },
-                      { label: 'Backspace', code: 'Backspace', keyCode: 8 },
-                      { label: 'Win', code: 'MetaLeft', keyCode: 91 },
-                      { label: 'Up', code: 'ArrowUp', keyCode: 38 },
-                      { label: 'Down', code: 'ArrowDown', keyCode: 40 },
+                      { label: 'Space', code: 'Space', keyCode: 32 },
+                      { label: 'Bksp', code: 'Backspace', keyCode: 8 },
+                      { label: 'Del', code: 'Delete', keyCode: 46 },
+                      { label: 'Home', code: 'Home', keyCode: 36 },
+                      { label: 'End', code: 'End', keyCode: 35 },
+                      { label: 'PgUp', code: 'PageUp', keyCode: 33 },
+                      { label: 'PgDn', code: 'PageDown', keyCode: 34 },
+                      { label: '←', code: 'ArrowLeft', keyCode: 37 },
+                      { label: '↑', code: 'ArrowUp', keyCode: 38 },
+                      { label: '↓', code: 'ArrowDown', keyCode: 40 },
+                      { label: '→', code: 'ArrowRight', keyCode: 39 },
                     ].map((k) => (
                       <button
                         key={k.label}
@@ -2214,14 +2371,43 @@ export default function RemoteDesktopWorkspace() {
                         {k.label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => setShowFnKeys((v) => !v)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                        showFnKeys
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      F1–F12
+                    </button>
                   </div>
+
+                  {showFnKeys && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {Array.from({ length: 12 }, (_, idx) => {
+                        const n = idx + 1;
+                        return (
+                          <button
+                            key={`F${n}`}
+                            type="button"
+                            onClick={() => sendSpecialKey(`F${n}`, 0x70 + idx)}
+                            className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-mono text-slate-200 cursor-pointer"
+                          >
+                            F{n}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <form onSubmit={handleSendText} className="flex gap-2">
                     <input
                       type="text"
                       value={textInput}
                       onChange={(e) => setTextInput(e.target.value)}
-                      placeholder="Type text to send to remote PC..."
+                      placeholder="Type text to send to remote PC... (2-finger drag on screen to scroll)"
                       className="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
                     <button
@@ -2560,6 +2746,7 @@ export default function RemoteDesktopWorkspace() {
           onCancel={handleCancelFile}
           onReveal={(p) => api?.revealFile(p)}
           onOpenFolder={() => api?.openReceivedFolder()}
+          onOpenDownloads={(name) => (name ? api?.revealDownload?.(name) : api?.openDownloadsFolder?.())}
           onClear={handleClearFinished}
           isElectron={isElectron}
           receiveEnabled={hostInfo?.allowFileTransfer !== false}

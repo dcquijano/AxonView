@@ -23,7 +23,7 @@ const STATUS_LABEL = {
   cancelled: 'Cancelled',
 };
 
-function TransferRow({ t, isElectron, onCancel, onReveal }) {
+function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads }) {
   const isActive = t.status === 'queued' || t.status === 'pending' || t.status === 'active';
   const percent =
     t.size > 0 ? Math.min(100, Math.round((t.transferred / t.size) * 100)) : t.status === 'done' ? 100 : 0;
@@ -122,11 +122,11 @@ function TransferRow({ t, isElectron, onCancel, onReveal }) {
                 : 'Download requested. Check your downloads.'
               : `${STATUS_LABEL[t.status]}${t.error ? `: ${t.error}` : ''}`}
           </span>
-          {isElectron && t.status === 'done' && t.direction === 'receive' && t.path && (
+          {isElectron && t.status === 'done' && t.direction === 'receive' && (t.path || onOpenDownloads) && (
             <button
               type="button"
-              onClick={() => onReveal(t.path)}
-              className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer"
+              onClick={() => (t.path ? onReveal(t.path) : onOpenDownloads(t.name))}
+              className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer shrink-0"
             >
               <FolderOpen className="w-3.5 h-3.5" />
               Show in folder
@@ -149,6 +149,7 @@ export default function FileTransferPanel({
   onCancel,
   onReveal,
   onOpenFolder,
+  onOpenDownloads,
   onClear,
   isElectron,
   isNativeMobile,
@@ -319,6 +320,7 @@ export default function FileTransferPanel({
                 isElectron={isElectron}
                 onCancel={onCancel}
                 onReveal={onReveal}
+                onOpenDownloads={onOpenDownloads}
               />
             ))}
           </ul>
@@ -327,7 +329,7 @@ export default function FileTransferPanel({
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
         <span>{receiveHint}</span>
-        {receivesOnDisk && (
+        {isElectron && (receivesOnDisk ? (
           <button
             type="button"
             onClick={onOpenFolder}
@@ -336,7 +338,16 @@ export default function FileTransferPanel({
             <FolderOpen className="w-3.5 h-3.5" />
             Open received folder
           </button>
-        )}
+        ) : onOpenDownloads ? (
+          <button
+            type="button"
+            onClick={() => onOpenDownloads('')}
+            className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            Open Downloads folder
+          </button>
+        ) : null)}
       </div>
     </div>
   );

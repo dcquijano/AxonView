@@ -440,6 +440,7 @@ async function startHostServer(port = DEFAULT_PORT) {
           pendingRequestId = null;
         }
         if (activeViewerWs === ws) {
+          inputController.releaseAll();
           hostFiles.abortAll('The other device disconnected');
           activeViewerWs = null;
           activeViewerInfo = null;
@@ -700,6 +701,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('rd:set-control', (_e, enabled) => {
     allowRemoteControl = process.platform === 'win32' && Boolean(enabled);
+    if (!allowRemoteControl) inputController.releaseAll();
     if (activeViewerWs) {
       sendJson(activeViewerWs, {
         type: 'host-control-state',
@@ -719,6 +721,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('rd:disconnect-viewer', () => {
+    inputController.releaseAll();
     hostFiles.abortAll('Host ended the session');
     if (activeViewerWs) {
       sendJson(activeViewerWs, { type: 'disconnected', reason: 'Host ended the session' });
@@ -900,6 +903,27 @@ function registerIpcHandlers() {
     const full = path.resolve(String(filePath || ''));
     if (!full.startsWith(dir + path.sep)) return false;
     shell.showItemInFolder(full);
+    return true;
+  });
+
+  ipcMain.handle('rd:file-open-downloads', async () => {
+    const dir = app.getPath('downloads');
+    await shell.openPath(dir);
+    return true;
+  });
+
+  ipcMain.handle('rd:file-reveal-download', async (_e, rawName) => {
+    // Only reveal a sanitized basename inside the OS Downloads folder; fall back to opening Downloads.
+    const dir = path.resolve(app.getPath('downloads'));
+    const safeName = path.basename(String(rawName || '').replace(/\\/g, '/')).trim();
+    if (safeName && safeName !== '.' && safeName !== '..') {
+      const full = path.resolve(dir, safeName);
+      if (full.startsWith(dir + path.sep) && fs.existsSync(full)) {
+        shell.showItemInFolder(full);
+        return true;
+      }
+    }
+    await shell.openPath(dir);
     return true;
   });
 

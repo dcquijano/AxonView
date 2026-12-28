@@ -66,6 +66,26 @@ for (let i = 1; i <= 12; i++) {
   CODE_TO_VK[`F${i}`] = 0x70 + (i - 1);
 }
 
+const EXTENDED_CODES = new Set([
+  'ArrowLeft',
+  'ArrowUp',
+  'ArrowRight',
+  'ArrowDown',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'Insert',
+  'Delete',
+  'MetaLeft',
+  'MetaRight',
+  'ControlRight',
+  'AltRight',
+  'PrintScreen',
+  'NumpadEnter',
+  'NumpadDivide',
+]);
+
 const PS_SCRIPT = `
 Add-Type -TypeDefinition @"
 using System;
@@ -142,6 +162,8 @@ public static class Win32Input {
     public const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
     public const uint MOUSEEVENTF_MIDDLEUP   = 0x0040;
     public const uint MOUSEEVENTF_WHEEL      = 0x0800;
+    public const uint MOUSEEVENTF_HWHEEL     = 0x1000;
+    public const uint KEYEVENTF_EXTENDEDKEY  = 0x0001;
     public const uint KEYEVENTF_KEYUP        = 0x0002;
 }
 "@
@@ -173,11 +195,19 @@ while ($true) {
                 [Win32Input]::mouse_event([Win32Input]::MOUSEEVENTF_WHEEL, 0, 0, [int]$parts[1], [UIntPtr]::Zero)
             }
         }
+        'H' {
+            if ($parts.Length -ge 2) {
+                [Win32Input]::mouse_event([Win32Input]::MOUSEEVENTF_HWHEEL, 0, 0, [int]$parts[1], [UIntPtr]::Zero)
+            }
+        }
         'K' {
             if ($parts.Length -ge 3) {
                 $vk = [byte][int]$parts[1]
                 $isDown = $parts[2] -eq '1'
-                $flags = if ($isDown) { [uint32]0 } else { [Win32Input]::KEYEVENTF_KEYUP }
+                $isExt = ($parts.Length -ge 4 -and $parts[3] -eq '1')
+                $flags = [uint32]0
+                if ($isExt) { $flags = $flags -bor [Win32Input]::KEYEVENTF_EXTENDEDKEY }
+                if (-not $isDown) { $flags = $flags -bor [Win32Input]::KEYEVENTF_KEYUP }
                 [Win32Input]::keybd_event($vk, 0, $flags, [UIntPtr]::Zero)
             }
         }
@@ -194,6 +224,8 @@ while ($true) {
 class InputController {
   constructor() {
     this.proc = null;
+    this.pressedKeys = new Map(); // vk -> isExtended
+    this.pressedButtons = new Set();
   }
 
   ensureStarted() {
@@ -244,26 +276,57 @@ class InputController {
         this.sendLine(`M ${absX} ${absY}`);
       }
       const btn = [0, 1, 2].includes(evt.button) ? evt.button : 0;
+      this.pressedButtons.add(btn);
       this.sendLine(`D ${btn}`);
     } else if (evt.kind === 'mouseup') {
       const btn = [0, 1, 2].includes(evt.button) ? evt.button : 0;
+      this.pressedButtons.delete(btn);
       this.sendLine(`U ${btn}`);
     } else if (evt.kind === 'wheel') {
-      const rawDelta = Number(evt.deltaY) || 0;
-      const wheelAmount = rawDelta > 0 ? -120 : 120;
-      this.sendLine(`W ${wheelAmount}`);
+      const rawDeltaY = Number(evt.deltaY) || 0;
+      if (rawDeltaY !== 0) {
+        const scaled = Math.round(Math.max(-600, Math.min(600, -rawDeltaY)));
+        const wheelAmount = scaled !== 0 ? scaled : rawDeltaY > 0 ? -120 : 120;
+        this.sendLine(`W ${wheelAmount}`);
+      }
+      const rawDeltaX = Number(evt.deltaX) || 0;
+      if (rawDeltaX !== 0) {
+        const scaledX = Math.round(Math.max(-600, Math.min(600, rawDeltaX)));
+        const wheelX = scaledX !== 0 ? scaledX : rawDeltaX > 0 ? 120 : -120;
+        this.sendLine(`H ${wheelX}`);
+      }
     } else if (evt.kind === 'keydown' || evt.kind === 'keyup') {
       const vk = CODE_TO_VK[evt.code] || (Number.isInteger(evt.keyCode) ? evt.keyCode : 0);
       if (vk > 0 && vk < 255) {
-        this.sendLine(`K ${vk} ${evt.kind === 'keydown' ? 1 : 0}`);
+        const isExt = EXTENDED_CODES.has(evt.code) ? 1 : 0;
+        if (evt.kind === 'keydown') {
+          this.pressedKeys.set(vk, isExt);
+        } else {
+          this.pressedKeys.delete(vk);
+        }
+        this.sendLine(`K ${vk} ${evt.kind === 'keydown' ? 1 : 0} ${isExt}`);
       }
+    } else if (evt.kind === 'release-all') {
+      this.releaseAll();
     } else if (evt.kind === 'text' && typeof evt.text === 'string' && evt.text.length > 0) {
       const encoded = Buffer.from(evt.text, 'utf8').toString('base64');
       this.sendLine(`T ${encoded}`);
     }
   }
 
+  releaseAll() {
+    for (const [vk, isExt] of this.pressedKeys.entries()) {
+      this.sendLine(`K ${vk} 0 ${isExt ? 1 : 0}`);
+    }
+    this.pressedKeys.clear();
+    for (const btn of this.pressedButtons) {
+      this.sendLine(`U ${btn}`);
+    }
+    this.pressedButtons.clear();
+  }
+
   dispose() {
+    this.releaseAll();
     if (this.proc && !this.proc.killed) {
       try {
         this.proc.stdin.end();
@@ -276,4 +339,4 @@ class InputController {
   }
 }
 
-module.exports = { InputController };
+module.exports = { InputController, CODE_TO_VK, EXTENDED_CODES };

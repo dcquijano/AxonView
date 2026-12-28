@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   cancelFile: (channel, id) => ipcRenderer.invoke('rd:file-cancel', channel, id),
   openReceivedFolder: () => ipcRenderer.invoke('rd:file-open-folder'),
   revealFile: (filePath) => ipcRenderer.invoke('rd:file-reveal', filePath),
+  openDownloadsFolder: () => ipcRenderer.invoke('rd:file-open-downloads'),
+  revealDownload: (fileName) => ipcRenderer.invoke('rd:file-reveal-download', fileName),
   onFileEvent: (cb) => subscribe('rd:file-event', cb),
 
   // Session chat (channel: 'host' | 'viewer')
