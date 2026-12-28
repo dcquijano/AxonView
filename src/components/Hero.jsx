@@ -5,19 +5,21 @@ import { detectPlatform } from '../data/downloads';
 const PREVIEW_MODES = [
   {
     id: 'desktop',
-    label: 'Workstation',
-    device: 'Studio-PC-01 · Windows 11',
-    resolution: '3840 × 2160 · 60 FPS',
-    latency: '11 ms',
-    encryption: 'RSA-2048 + AES-256',
+    label: 'Desktop',
+    device: 'Mac host',
+    source: 'App window',
+    mode: 'LAN',
+    access: 'Trusted certificate',
+    input: 'View only',
   },
   {
     id: 'mobile',
-    label: 'Mobile Control',
-    device: 'MacBook Pro M3 · macOS',
-    resolution: '2560 × 1600 · Touch Mode',
-    latency: '14 ms',
-    encryption: 'RSA-2048 + AES-256',
+    label: 'Phone',
+    device: 'Windows host',
+    source: 'Full display',
+    mode: 'Internet',
+    access: '9-digit ID',
+    input: 'Touch control',
   },
 ];
 
@@ -38,17 +40,17 @@ export default function Hero({ onOpenDownload }) {
         <div className="lg:col-span-6 space-y-6">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-50 border border-indigo-100 text-xs font-semibold text-indigo-700">
             <Zap className="w-3.5 h-3.5 text-indigo-600" />
-            3-Second Connection · Low-Latency Streaming
+            Remote desktop over the Internet or LAN
           </div>
 
           <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 leading-[1.12]">
-            Fast, Secure &amp; High-Performance{' '}
-            <span className="gradient-text-brand">Remote Desktop</span>
+            Reach your desktop{' '}
+            <span className="gradient-text-brand">from another screen</span>
           </h1>
 
           <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
-            Access and control your Windows, macOS, Android, and iOS devices from anywhere.
-            Built with 2048-bit RSA + AES encryption, effortless setup, and unattended 24/7 access.
+            Control a shared Windows display or view a Mac from your phone, browser or
+            another computer. Share a single app window when that’s all someone needs to see.
           </p>
 
           <div className="flex flex-wrap items-center gap-3.5 pt-1">
@@ -57,7 +59,7 @@ export default function Hero({ onOpenDownload }) {
               onClick={() => onOpenDownload(detectPlatform())}
               className="inline-flex items-center gap-2 bg-[#f43e63] hover:bg-[#e12d52] text-white font-semibold px-6 py-3.5 rounded-lg shadow-md shadow-rose-200/70 transition-all cursor-pointer"
             >
-              Get Started Free
+              Get VeloxDesk
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -72,11 +74,11 @@ export default function Hero({ onOpenDownload }) {
           <div className="pt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs sm:text-sm text-slate-500 font-medium">
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-indigo-500" />
-              Easy setup
+              Session chat
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-indigo-500" />
-              2048-bit RSA + AES
+              Host approval
             </span>
             <span className="inline-flex items-center gap-1.5">
               <MonitorSmartphone className="w-4 h-4 text-indigo-500" />
@@ -122,43 +124,43 @@ export default function Hero({ onOpenDownload }) {
                   <div className="col-span-2 bg-white/5 border border-white/10 rounded-xl p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] uppercase tracking-wider text-indigo-300 font-semibold">
-                        Live Stream Active
+                        Preview
                       </span>
                       <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono">
-                        {activePreview.latency}
+                        {activePreview.mode}
                       </span>
                     </div>
                     <div className="h-20 rounded-lg bg-gradient-to-r from-indigo-500/20 via-purple-500/20 to-blue-500/20 border border-indigo-400/20 flex items-center justify-center px-4">
                       <div className="text-center">
                         <p className="text-xs font-semibold text-white">
-                          {activePreview.resolution}
+                          {activePreview.source}
                         </p>
                         <p className="text-[11px] text-slate-300 mt-0.5">
-                          Hardware-accelerated low-latency tunnel
+                          {activePreview.input}
                         </p>
                       </div>
                     </div>
                   </div>
 
                   <div className="bg-white/5 border border-white/10 rounded-xl p-3.5 flex flex-col justify-between">
-                    <span className="text-[11px] text-slate-400 font-medium">Encryption</span>
+                    <span className="text-[11px] text-slate-400 font-medium">Access</span>
                     <div className="my-2">
                       <ShieldCheck className="w-6 h-6 text-purple-400 mb-1" />
                       <p className="text-xs font-semibold text-white leading-snug">
-                        {activePreview.encryption}
+                        {activePreview.access}
                       </p>
                     </div>
                     <span className="text-[10px] text-emerald-400 font-medium">
-                      End-to-End Verified
+                      Session PIN
                     </span>
                   </div>
                 </div>
 
-                {/* Bottom quick telemetry strip */}
+                {/* Session capabilities */}
                 <div className="mt-5 pt-3.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-                  <span>Unattended Access: <strong className="text-white">Enabled</strong></span>
-                  <span>Connect Time: <strong className="text-white">~3.0 sec</strong></span>
-                  <span className="text-indigo-300 font-medium">P2P Direct Tunnel</span>
+                  <span>Adaptive video</span>
+                  <span>Up to <strong className="text-white">1080p at 30 fps</strong></span>
+                  <span className="text-indigo-300 font-medium">WebRTC</span>
                 </div>
               </div>
             </div>

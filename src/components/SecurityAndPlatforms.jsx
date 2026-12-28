@@ -12,27 +12,27 @@ import { PlatformLogo } from './PlatformLogos';
 const HIGHLIGHTS = [
   {
     icon: Zap,
-    title: '3-Second Connection',
+    title: 'Internet ID',
     description:
-      'Smart global routing and direct P2P tunneling connect your devices in seconds with ultra-low latency.',
+      'Enter the host’s nine-digit ID and session PIN to connect across networks. Some networks need a TURN relay.',
   },
   {
     icon: Lock,
-    title: '2048-bit RSA + AES',
+    title: 'Local connections',
     description:
-      'Every session handshake uses 2048-bit RSA key exchange paired with end-to-end AES encryption.',
+      'LAN connections use secure WebSockets (WSS). The viewer must trust the host certificate for the address you enter.',
   },
   {
     icon: KeyRound,
-    title: 'Unattended Access',
+    title: 'Host approval',
     description:
-      'Access office PCs, home rigs, and headless servers 24/7 using secure device passwords and 2FA.',
+      'By default, the host accepts or declines each request after the viewer enters the PIN. Unanswered requests expire.',
   },
   {
     icon: Laptop,
-    title: 'True Cross-Platform',
+    title: 'Screen sharing',
     description:
-      'Control Windows and macOS seamlessly from desktop or Android and iOS mobile devices.',
+      'Allow remote control on a shared Windows display. Mac screens and individual app windows are view only.',
   },
 ];
 
@@ -50,7 +50,7 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <div className="text-base font-semibold text-white">{name}</div>
-              {entry?.version && (
+              {available && entry.version && (
                 <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-white/10 text-indigo-200">
                   v{entry.version}
                 </span>
@@ -76,9 +76,7 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
           ? 'Checking...'
           : available
           ? `Download ${meta.fileType.split(' ')[0]} · ${formatBytes(entry.size)}`
-          : meta.githubHosted
-          ? 'Via GitHub / Mac'
-          : 'Build required'}
+          : 'Check availability'}
       </div>
     </>
   );
@@ -107,10 +105,10 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="text-center max-w-2xl mx-auto mb-12">
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-              Enterprise-Grade Security Without the Complexity
+              Choose who can see your screen
             </h2>
             <p className="mt-3 text-sm sm:text-base text-slate-600">
-              Fast to set up for individuals, hardened for IT teams and creative studios.
+              Choose a display or app window on the host and share the PIN with your viewer.
             </p>
           </div>
 
@@ -142,11 +140,11 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
             <div className="rounded-[22px] bg-gradient-to-br from-slate-950 via-[#141736] to-slate-900 px-6 py-12 sm:px-12 sm:py-14 text-white grid lg:grid-cols-12 gap-8 items-center">
               <div className="lg:col-span-6 space-y-4">
                 <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">
-                  Ready to Connect in 3 Seconds?
+                  Get VeloxDesk for your device
                 </h2>
                 <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-lg">
-                  Download VeloxDesk across all your devices for free and start controlling your
-                  remote computers with zero configuration.
+                  Install the desktop app on the computer you want to share.
+                  Join from another computer, a browser or a mobile app.
                 </p>
                 <div className="pt-2">
                   <button
@@ -154,7 +152,7 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
                     onClick={() => onOpenDownload(detectPlatform())}
                     className="inline-flex items-center gap-2 bg-[#f43e63] hover:bg-[#e12d52] text-white font-semibold px-6 py-3.5 rounded-lg shadow-lg shadow-rose-950/30 transition-all cursor-pointer"
                   >
-                    Download Now
+                    Find an installer
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>

@@ -26,3 +26,62 @@
 .animate-float-slow {
   animation: floatSlow 5s ease-in-out infinite;
 }
+
+/* Keep light text, the session preview, video and artwork in their own colors.
+   Only remap the light surfaces and foregrounds surrounding them. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --color-slate-50: #111b2c;
+  --color-indigo-50: #202b4d;
+  --color-indigo-100: #344776;
+  --color-rose-50: #3b1e30;
+  --color-rose-100: #52263b;
+  --color-emerald-50: #10342f;
+  --color-emerald-100: #18453e;
+  --color-amber-50: #3a2b19;
+  --color-purple-50: #332149;
+
+  /* Page, cards, controls and navigation */
+  & body, & #root > div, & [class~="bg-[#fafbff]"], & [class~="bg-[#f8f9ff]"] {
+    background-color: #0b1120;
+  }
+  & [class~="from-[#f8f9ff]"] { background-image: linear-gradient(#101936, #0b1120); }
+  & [class~="from-purple-200/40"] { opacity: .22; }
+  & [class~="bg-white/90"] { background-color: rgb(15 23 42 / 94%); }
+  & .bg-white:not(.rounded-full, body, #root > div) { background-color: #162035; }
+  & [class~="bg-[#eff3ff]"] { background-color: #1e2a46; }
+  & .bg-slate-100 { background-color: #0f182a; }
+  & .bg-slate-200, & [class~="disabled:bg-slate-200"]:disabled { background-color: #303e57; }
+  & .bg-slate-300 { background-color: #50617e; }
+  & .border-slate-100, & .border-slate-200, & [class~="border-slate-200/80"],
+  & [class~="border-slate-200/90"] { border-color: #34445e; }
+  & .border-slate-300 { border-color: #526481; }
+  & .border-amber-200 { border-color: #76512b; }
+  & .border-emerald-200 { border-color: #235e50; }
+  & .border-rose-200 { border-color: #6c354b; }
+  & .border-indigo-200, & [class~="border-indigo-200/70"] { border-color: #445788; }
+  & [class*="shadow-indigo-"], & [class*="shadow-rose-"] { --tw-shadow-color: rgb(0 0 0 / 24%); }
+
+  /* Text and status indicators */
+  & .text-slate-900, & .text-slate-800 { color: #f1f5ff; }
+  & .text-slate-700, & .text-slate-600 { color: #c7d3e8; }
+  & .text-slate-500 { color: #a5b5ce; }
+  & .text-indigo-500, & .text-indigo-600, & .text-indigo-700, & .text-indigo-900 { color: #b8c3ff; }
+  & .text-purple-600 { color: #d8b4fe; }
+  & .text-emerald-500, & .text-emerald-600, & .text-emerald-700 { color: #6ee7bd; }
+  & .text-amber-600, & .text-amber-800 { color: #fcd68a; }
+  & .text-rose-500, & .text-rose-600, & .text-rose-700, & .text-rose-800 { color: #ffa5b9; }
+  & .gradient-text-brand { background-image: linear-gradient(90deg, #da9bff, #a8acff 55%, #8fbaff); }
+  & ::selection { background-color: #4149a7; color: white; }
+
+  @media (hover: hover) {
+    & [class~="hover:bg-white"]:hover, & [class~="hover:bg-slate-50"]:hover,
+    & [class~="hover:bg-slate-100"]:hover, & [class~="hover:bg-slate-200"]:hover { background-color: #2a3953; }
+    & [class~="hover:text-slate-700"]:hover, & [class~="hover:text-slate-800"]:hover,
+    & [class~="hover:text-slate-900"]:hover, & .group:hover [class~="group-hover:text-slate-900"] { color: white; }
+    & [class~="hover:text-indigo-600"]:hover, & [class~="hover:text-indigo-800"]:hover { color: #d8dcff; }
+    & [class~="hover:text-emerald-700"]:hover { color: #abf7dc; }
+    & [class~="hover:text-rose-600"]:hover, & [class~="hover:text-rose-800"]:hover { color: #ffd0dc; }
+    & [class*="hover:border-indigo-"]:hover { border-color: #879bff; }
+  }
+}

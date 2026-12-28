@@ -11,6 +11,11 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   platform: process.platform,
 
   // Host & Network APIs
+  reserveInternet: (id) => ipcRenderer.invoke('rd:reserve-internet', id),
+  releaseInternet: (id) => ipcRenderer.send('rd:release-internet', id),
+  exportCertificate: () => ipcRenderer.invoke('rd:export-cert'),
+  pairHost: (host, port) => ipcRenderer.invoke('rd:pair-host', host, port),
+  forgetHost: (url) => ipcRenderer.invoke('rd:forget-host', url),
   getInfo: () => ipcRenderer.invoke('rd:get-info'),
   regeneratePin: () => ipcRenderer.invoke('rd:regenerate-pin'),
   setRemoteControl: (enabled) => ipcRenderer.invoke('rd:set-control', enabled),

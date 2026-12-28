@@ -1,16 +1,31 @@
 /**
- * Browser / Android implementation of the VeloxDesk file transfer protocol
- * (same messages as electron/fileTransfer.cjs). Used when the app runs in a
- * web browser or the Android app, where there is no Node.js file access.
+ * File transfers for browser and mobile viewers, plus Internet sessions
+ * on desktop. Desktop LAN sessions use electron/fileTransfer.cjs.
  */
 
 export const CHUNK_SIZE = 256 * 1024;
 const WINDOW = 8;
-const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
-// Received files are kept in memory until saved, so the browser cap is lower.
-const MAX_RECEIVE_BYTES = 512 * 1024 * 1024;
+export const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
+// Each incoming WebFileTransfer is held in memory until download.
+export const MAX_RECEIVE_BYTES = 512 * 1024 * 1024;
 const PROGRESS_INTERVAL_MS = 120;
 const MAX_FILES_PER_BATCH = 100;
+
+export function getTransferRoute({ target, viewerTransport, hostUsesInternet, isElectron, peerReceiveLimit }) {
+  const internet = target === 'host' ? hostUsesInternet : viewerTransport === 'internet';
+  const modeLimit = internet ? MAX_RECEIVE_BYTES : MAX_FILE_SIZE;
+  // Older peers do not advertise a limit. They can still decline an offer.
+  const advertised = [0, MAX_RECEIVE_BYTES, MAX_FILE_SIZE].includes(peerReceiveLimit);
+  const sendLimit = advertised ? Math.min(modeLimit, peerReceiveLimit) : modeLimit;
+  return {
+    internet,
+    sendLimit,
+    unknownViewer: target === 'host' && !advertised,
+    // The IPC picker sends paths directly to a LAN socket. Use the file
+    // input for Internet sessions and to preflight browser receive limits.
+    useNativePicker: Boolean(target && isElectron && !internet && sendLimit === MAX_FILE_SIZE),
+  };
+}
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -167,7 +182,7 @@ export class WebFileTransfer {
 
   _startSend(t) {
     if (t.size > MAX_FILE_SIZE) {
-      this._finish(t, 'error', 'File is larger than the 4 GB limit');
+      this._finish(t, 'error', 'File is larger than the 4 GiB limit');
       return;
     }
     t.status = 'pending';
@@ -256,11 +271,11 @@ export class WebFileTransfer {
       return;
     }
     if (!this.canReceive()) {
-      reject('This app can send files to the PC but cannot receive files yet');
+      reject('The other device cannot receive files in this session');
       return;
     }
     if (size > MAX_RECEIVE_BYTES) {
-      reject('File is too large to receive in the browser (limit is 512 MB)');
+      reject('The receiving device accepts files up to 512 MiB in this session');
       return;
     }
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);

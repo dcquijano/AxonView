@@ -50,12 +50,5 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>VeloxDesk needs local network access to connect to your Windows or macOS computer on the same Wi-Fi.</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-	</dict>
 </dict>
 </plist>

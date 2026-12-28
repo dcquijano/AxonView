@@ -24,7 +24,7 @@ export default function Footer() {
           <div className="flex items-center gap-2 text-center sm:text-left">
             <span className="font-semibold text-slate-800">VeloxDesk</span>
             <span>·</span>
-            <span>Fast, Secure &amp; High-Performance Remote Desktop</span>
+            <span>Remote desktop and screen sharing</span>
           </div>
           <div className="flex items-center gap-6">
             <a href="#use-cases" className="hover:text-slate-800 transition-colors">
@@ -47,7 +47,7 @@ export default function Footer() {
 
           <div className="flex flex-wrap items-center justify-center gap-3">
             <span>
-              Created by:{' '}
+              Created by{' '}
               <span className="font-semibold gradient-text-brand">Darius Q. Cumpio</span>
             </span>
             <span className="text-slate-300" aria-hidden="true">|</span>

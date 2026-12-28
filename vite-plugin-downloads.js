@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { compareVersions, identifyInstaller } from './src/lib/releaseAssets.js';
 
 /**
  * Serves real installer files at /downloads/* from the local build output folders,
@@ -13,32 +14,24 @@ import path from 'node:path';
 const PLATFORM_SOURCES = {
   Windows: {
     dirs: ['release'],
-    pattern: /^VeloxDesk[ -]Setup[ -].+\.exe$/i,
-    exclude: /uninstaller/i,
     publicName: (v) => `VeloxDesk-Setup-${v}.exe`,
     mime: 'application/vnd.microsoft.portable-executable',
   },
   macOS: {
     dirs: ['release'],
-    pattern: /^VeloxDesk-.+\.dmg$/i,
     publicName: (v) => `VeloxDesk-${v}.dmg`,
     mime: 'application/x-apple-diskimage',
   },
   Android: {
     dirs: [
       'android/app/build/outputs/apk/release',
-      'android/app/build/outputs/apk/debug',
       'release',
     ],
-    pattern: /\.apk$/i,
-    // Unsigned release APKs cannot be installed on a phone, so never offer them.
-    exclude: /unsigned/i,
     publicName: (v) => `VeloxDesk-${v}.apk`,
     mime: 'application/vnd.android.package-archive',
   },
   iOS: {
     dirs: ['release', 'ios/App/build'],
-    pattern: /\.ipa$/i,
     publicName: (v) => `VeloxDesk-${v}.ipa`,
     mime: 'application/octet-stream',
   },
@@ -52,7 +45,18 @@ function readVersion(root) {
   }
 }
 
-function findArtifact(root, source) {
+function readAndroidRelease(dir, name) {
+  try {
+    const metadata = JSON.parse(fs.readFileSync(path.join(dir, 'output-metadata.json'), 'utf8'));
+    if (metadata.variantName !== 'release' || metadata.applicationId !== 'com.veloxdesk.app') return null;
+    const apk = metadata.elements.find((item) => item.outputFile === name);
+    return apk ? identifyInstaller(PLATFORM_SOURCES.Android.publicName(apk.versionName)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function findArtifact(root, platform, source) {
   let newest = null;
   for (const dir of source.dirs) {
     const absDir = path.join(root, dir);
@@ -64,12 +68,16 @@ function findArtifact(root, source) {
     }
     for (const entry of entries) {
       if (!entry.isFile()) continue;
-      if (!source.pattern.test(entry.name)) continue;
-      if (source.exclude && source.exclude.test(entry.name)) continue;
+      const installer = platform === 'Android' && dir !== 'release' && entry.name === 'app-release.apk'
+        ? readAndroidRelease(absDir, entry.name)
+        : identifyInstaller(entry.name);
+      if (installer?.platform !== platform) continue;
       const absPath = path.join(absDir, entry.name);
       const stat = fs.statSync(absPath);
-      if (!newest || stat.mtimeMs > newest.mtimeMs) {
-        newest = { absPath, sourceName: entry.name, size: stat.size, mtimeMs: stat.mtimeMs };
+      if (!stat.size) continue;
+      const diff = newest ? compareVersions(installer.version, newest.version) : 1;
+      if (diff > 0 || (diff === 0 && stat.mtimeMs > newest.mtimeMs)) {
+        newest = { ...installer, absPath, sourceName: entry.name, size: stat.size, mtimeMs: stat.mtimeMs };
       }
     }
   }
@@ -80,11 +88,12 @@ function buildManifest(root) {
   const version = readVersion(root);
   const platforms = {};
   for (const [platform, source] of Object.entries(PLATFORM_SOURCES)) {
-    const artifact = findArtifact(root, source);
-    const fileName = source.publicName(version);
+    const artifact = findArtifact(root, platform, source);
+    const fileName = source.publicName(artifact?.version || version);
     platforms[platform] = artifact
       ? {
           available: true,
+          version: artifact.version,
           fileName,
           url: `/downloads/${encodeURIComponent(fileName)}`,
           sourceName: artifact.sourceName,
@@ -122,25 +131,26 @@ function createMiddleware(getRoot) {
       return;
     }
 
-    const version = readVersion(root);
-    for (const source of Object.values(PLATFORM_SOURCES)) {
-      if (source.publicName(version) !== requested) continue;
-      const artifact = findArtifact(root, source);
-      if (!artifact) break;
+    const installer = identifyInstaller(requested);
+    if (installer) {
+      const source = PLATFORM_SOURCES[installer.platform];
+      const artifact = findArtifact(root, installer.platform, source);
+      if (artifact && source.publicName(artifact.version) === requested) {
 
-      res.statusCode = 200;
-      res.setHeader('Content-Type', source.mime);
-      res.setHeader('Content-Length', String(artifact.size));
-      res.setHeader('Content-Disposition', `attachment; filename="${requested}"`);
-      res.setHeader('Cache-Control', 'no-store');
-      if (req.method === 'HEAD') {
-        res.end();
+        res.statusCode = 200;
+        res.setHeader('Content-Type', source.mime);
+        res.setHeader('Content-Length', String(artifact.size));
+        res.setHeader('Content-Disposition', `attachment; filename="${requested}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(artifact.absPath);
+        stream.on('error', () => res.destroy());
+        stream.pipe(res);
         return;
       }
-      const stream = fs.createReadStream(artifact.absPath);
-      stream.on('error', () => res.destroy());
-      stream.pipe(res);
-      return;
     }
 
     res.statusCode = 404;

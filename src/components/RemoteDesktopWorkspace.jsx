@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Peer } from 'peerjs';
+import { lanUrl } from '../lib/lanUrl';
+import { createViewerSession } from '../lib/viewerSession';
 import {
   Monitor,
   AppWindow,
@@ -27,17 +29,18 @@ import {
   Sparkles,
   SlidersHorizontal,
 } from 'lucide-react';
+import { openSelectedSource, stopStream } from '../lib/shareSource';
+import { useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
+import LanPairing from './LanPairing';
+import { SessionHistory, ClipboardTools } from './SessionTools';
 import FileTransferPanel from './FileTransferPanel';
 import ChatBoxPanel from './ChatBoxPanel';
-import { WebFileTransfer } from '../lib/webFileTransfer';
+import { WebFileTransfer, getTransferRoute, MAX_RECEIVE_BYTES } from '../lib/webFileTransfer';
 import {
   APP_VERSION,
 } from '../data/downloads';
 import {
-  generateSixDigitPin,
-  loadOrCreatePin,
-  savePin,
-  getMobileDeviceInfo,
+  requestLanAccess,
   checkGitHubUpdate,
 } from '../lib/deviceIdentity';
 import {
@@ -122,7 +125,7 @@ export default function RemoteDesktopWorkspace() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Internet Host state (Electron only)
-  const [internetDeviceId, setInternetDeviceId] = useState(() => loadOrCreateDeviceId());
+  const [internetDeviceId, setInternetDeviceId] = useState(() => isElectron ? loadOrCreateDeviceId() : '');
   const [internetHostStatus, setInternetHostStatus] = useState('connecting'); // connecting | online | error
   const [internetHostViewer, setInternetHostViewer] = useState(null);
 
@@ -141,32 +144,26 @@ export default function RemoteDesktopWorkspace() {
 
   // Viewer waiting-for-approval state
   const [waitingHostName, setWaitingHostName] = useState('');
-  const cancelPendingRef = useRef(false);
+  const viewerSessionRef = useRef(null);
+  const [reconnecting, setReconnecting] = useState(false);
 
   // Windows auto-updater state (shared with Android / iOS / Web GitHub update checker)
   const [updaterState, setUpdaterState] = useState({ status: 'idle', message: '', percent: 0 });
 
-  // Non-Electron device identity (Android / iOS / Web parity with Windows header pills)
-  const [mobileDevice, setMobileDevice] = useState({ primaryIp: '', deviceName: '', platform: Capacitor.getPlatform() });
-  const [mobilePin, setMobilePin] = useState(() => loadOrCreatePin());
-  const [loadingMobileIp, setLoadingMobileIp] = useState(false);
-
-  const refreshMobileDeviceInfo = useCallback(async () => {
-    if (api) return;
-    setLoadingMobileIp(true);
-    try {
-      const info = await getMobileDeviceInfo();
-      setMobileDevice(info);
-    } finally {
-      setLoadingMobileIp(false);
-    }
-  }, [api]);
-
-  useEffect(() => {
-    if (!api) {
-      refreshMobileDeviceInfo();
-    }
-  }, [api, refreshMobileDeviceInfo]);
+  const [remoteFileReceiveLimit, setRemoteFileReceiveLimit] = useState();
+  const [shareError, setShareError] = useState('');
+  const [switching, setSwitching] = useState(false);
+  const [clipboardOffer, setClipboardOffer] = useState(null);
+  const onViewerMessageRef = useRef(null);
+  onViewerMessageRef.current = (msg) => {
+    if (msg.type === 'auth-ok') setRemoteFileReceiveLimit(msg.fileReceiveLimit);
+    if (msg.type === 'clipboard' && typeof msg.text === 'string' && msg.text.length <= 8192)
+      setClipboardOffer({ channel: 'viewer', text: msg.text });
+  };
+  const epochRef = useRef(0);
+  const internetOwner = useRef(null);
+  const hasInitializedSources = useRef(false);
+  const sharing = useRef(false);
 
   const handleCheckUpdates = async () => {
     if (api) {
@@ -203,8 +200,6 @@ export default function RemoteDesktopWorkspace() {
   const internetViewerConnRef = useRef(null);
   const internetViewerCallRef = useRef(null);
   const internetViewerFilesRef = useRef(null);
-  const internetAuthHostIdRef = useRef('');
-  const internetViewerTimerRef = useRef(null);
   const turnConfigRef = useRef(turnConfig);
 
   useEffect(() => {
@@ -261,7 +256,7 @@ export default function RemoteDesktopWorkspace() {
           return true;
         },
         emit: (evt) => applyFileEvent({ ...evt, channel: 'viewer' }),
-        // The Android app has no way to save big files yet; it can still send to the PC.
+        // Native mobile viewers can send files but cannot save incoming files.
         canReceive: () => !isNativeMobile,
       });
     }
@@ -278,7 +273,7 @@ export default function RemoteDesktopWorkspace() {
           return true;
         },
         emit: (evt) => applyFileEvent({ ...evt, channel: 'viewer' }),
-        canReceive: () => !isNativeMobile,
+        canReceive: () => !isNativeMobile && hostInfoRef.current?.allowFileTransfer !== false,
         chunkSize: INTERNET_CHUNK_SIZE,
       });
     }
@@ -303,36 +298,28 @@ export default function RemoteDesktopWorkspace() {
   }, [applyFileEvent]);
 
   const cleanupInternetHostSession = useCallback(() => {
+    if (internetOwner.current) {
+      api.releaseInternet(internetOwner.current);
+      internetOwner.current = null;
+      epochRef.current++;
+      sharing.current = false;
+      setSwitching(false);
+    }
+    const conn = internetHostConnRef.current;
+    internetHostConnRef.current = null;
     internetHostFilesRef.current?.abortAll('Disconnected');
-    if (internetHostCallRef.current) {
-      try {
-        internetHostCallRef.current.close();
-      } catch {
-        // Ignore
-      }
-      internetHostCallRef.current = null;
-    }
-    if (internetHostStreamRef.current) {
-      internetHostStreamRef.current.getTracks().forEach((t) => t.stop());
-      internetHostStreamRef.current = null;
-    }
-    if (internetHostConnRef.current) {
-      try {
-        internetHostConnRef.current.close();
-      } catch {
-        // Ignore
-      }
-      internetHostConnRef.current = null;
+    stopStream(internetHostStreamRef.current);
+    internetHostStreamRef.current = null;
+    internetHostCallRef.current?.close();
+    internetHostCallRef.current = null;
+    if (conn?.open) {
+      try { conn.send({ type: 'disconnected', reason: 'Host ended the session' }); } catch { /* already gone */ }
+      setTimeout(() => conn.close(), 150);
     }
     setInternetHostViewer(null);
-  }, []);
+  }, [api]);
 
   const cleanupInternetViewer = useCallback(() => {
-    if (internetViewerTimerRef.current) {
-      clearTimeout(internetViewerTimerRef.current);
-      internetViewerTimerRef.current = null;
-    }
-    internetAuthHostIdRef.current = '';
     internetViewerFilesRef.current?.abortAll('Disconnected');
     if (internetViewerCallRef.current) {
       try {
@@ -366,17 +353,30 @@ export default function RemoteDesktopWorkspace() {
     try {
       const list = await api.getSources();
       setSources(list);
-      if (list.length > 0 && !list.some((s) => s.id === selectedSourceIdRef.current)) {
-        const firstScreen = list.find((s) => s.kind === 'screen') || list[0];
-        setSelectedSourceId(firstScreen.id);
-        api.setActiveBounds(firstScreen.bounds);
+      sourcesRef.current = list;
+      if (!hasInitializedSources.current) {
+        hasInitializedSources.current = true;
+        const id = list.find(s => s.kind === 'screen')?.id || '';
+        selectedSourceIdRef.current = id;
+        setSelectedSourceId(id);
+      } else if (!sharing.current && !list.some(s => s.id === selectedSourceIdRef.current)) {
+        selectedSourceIdRef.current = '';
+        setSelectedSourceId('');
+        setShareError('The previous source is unavailable. Select another window or screen.');
       }
+    } catch {
+      setShareError('Cannot list sources. Check screen recording permission and refresh.');
     } finally {
       setLoadingSources(false);
     }
   }, [api]);
 
   const cleanupHostRtc = useCallback(() => {
+    if (!internetOwner.current) {
+      epochRef.current++;
+      sharing.current = false;
+      setSwitching(false);
+    }
     if (hostDcRef.current) {
       try {
         hostDcRef.current.close();
@@ -417,13 +417,14 @@ export default function RemoteDesktopWorkspace() {
       viewerPcRef.current = null;
     }
     if (remoteVideoRef.current) {
+      remoteVideoRef.current.onplaying = null;
+      remoteVideoRef.current.onerror = null;
       remoteVideoRef.current.srcObject = null;
     }
   }, []);
 
   const cleanupWebSocket = useCallback(() => {
     webFilesRef.current?.abortAll('Disconnected');
-    setLinkReady(false);
     if (webWsRef.current) {
       try {
         webWsRef.current.close();
@@ -445,269 +446,211 @@ export default function RemoteDesktopWorkspace() {
     [api]
   );
 
-  const handleIncomingViewerSignal = useCallback(
-    async (msg) => {
-      if (msg.type === 'offer') {
-        cleanupViewerRtc();
-        const pc = new RTCPeerConnection({ iceServers: [] });
-        viewerPcRef.current = pc;
-
-        setRemoteSourceInfo({
-          kind: msg.sourceKind || 'screen',
-          name: msg.sourceName || 'Remote Screen',
-        });
-
-        pc.ondatachannel = (event) => {
-          const dc = event.channel;
-          viewerDcRef.current = dc;
-          dc.onmessage = (dcEvent) => {
-            try {
-              const meta = JSON.parse(dcEvent.data);
-              if (meta.type === 'source-meta') {
-                setRemoteSourceInfo({ kind: meta.kind, name: meta.name });
-                setRemoteAllowsControl(Boolean(meta.allowRemoteControl));
-              }
-            } catch {
-              // Ignore
-            }
-          };
-        };
-
-        pc.ontrack = (event) => {
-          if (remoteVideoRef.current && event.streams[0]) {
-            remoteVideoRef.current.srcObject = event.streams[0];
-          }
-        };
-
-        pc.onicecandidate = (e) => {
-          if (e.candidate) {
-            sendViewerSignal({ type: 'ice-candidate', candidate: e.candidate.toJSON() });
-          }
-        };
-
-        await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendViewerSignal({ type: 'answer', sdp: answer.sdp });
-        setViewerStatus('connected');
-      } else if (msg.type === 'ice-candidate' && msg.candidate) {
-        try {
-          await viewerPcRef.current?.addIceCandidate(msg.candidate);
-        } catch {
-          // Ignore
-        }
-      } else if (msg.type === 'host-control-state') {
-        setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
-      } else if (msg.type === 'disconnected') {
-        cleanupViewerRtc();
-        cleanupWebSocket();
-        setLinkReady(false);
-        setViewerStatus('error');
-        setViewerError(msg.reason || 'Disconnected by remote host.');
-      }
-    },
-    [cleanupViewerRtc, cleanupWebSocket, sendViewerSignal]
-  );
-
-  const captureSourceStream = useCallback(async (sourceId) => {
-    return navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        mandatory: {
-          chromeMediaSource: 'desktop',
-          chromeMediaSourceId: sourceId,
-          maxWidth: 1920,
-          maxHeight: 1080,
-          maxFrameRate: 30,
-        },
-      },
+  const attachViewerStream = useCallback((attempt, stream) => {
+    const video = remoteVideoRef.current;
+    if (!attempt.isCurrent() || !video || !stream) return;
+    const active = () => attempt.isCurrent() && video.srcObject === stream;
+    video.onplaying = () => {
+      if (active() && video.readyState >= 2) attempt.firstFrame();
+    };
+    video.onerror = () => {
+      if (active()) attempt.fail('Unable to play the shared screen.');
+    };
+    stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (active()) attempt.fail('The host stopped sharing its screen.');
+    }, { once: true });
+    video.muted = true;
+    video.srcObject = stream;
+    video.play().catch((err) => {
+      if (active() && err.name !== 'AbortError') attempt.fail('Unable to play the shared screen.');
     });
   }, []);
 
-  const startHostStreamToViewer = useCallback(async () => {
-    if (!api) return;
-    cleanupHostRtc();
-
-    let source = sourcesRef.current.find((s) => s.id === selectedSourceIdRef.current);
-    if (!source) {
-      const fresh = await api.getSources();
-      setSources(fresh);
-      source = fresh.find((s) => s.kind === 'screen') || fresh[0];
-      if (source) setSelectedSourceId(source.id);
-    }
-    if (!source) return;
-
-    api.setActiveBounds(source.bounds);
-
-    let stream;
-    try {
-      stream = await captureSourceStream(source.id);
-    } catch {
-      const fallback = sourcesRef.current.find((s) => s.kind === 'screen');
-      if (!fallback || fallback.id === source.id) return;
-      source = fallback;
-      setSelectedSourceId(source.id);
-      api.setActiveBounds(source.bounds);
-      stream = await captureSourceStream(source.id);
-    }
-    hostStreamRef.current = stream;
-
-    const pc = new RTCPeerConnection({ iceServers: [] });
-    hostPcRef.current = pc;
-
-    const dc = pc.createDataChannel('input', { ordered: true });
-    hostDcRef.current = dc;
-    dc.onopen = () => {
-      dc.send(
-        JSON.stringify({
-          type: 'source-meta',
-          kind: source.kind,
-          name: source.name,
-          allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
-        })
-      );
-    };
-    dc.onmessage = (event) => {
-      try {
-        const evt = JSON.parse(event.data);
-        if (hostInfoRef.current?.allowRemoteControl) {
-          api.injectInput(evt);
-        }
-      } catch {
-        // Ignore malformed control event
+  const handleIncomingViewerSignal = useCallback(
+    async (attempt, msg) => {
+      if (!attempt.isCurrent()) return;
+      if (msg.type === 'disconnected') {
+        attempt.fail(msg.reason || 'Disconnected by remote host.');
+        return;
       }
-    };
-
-    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        api.hostSendSignal({ type: 'ice-candidate', candidate: e.candidate.toJSON() });
-      }
-    };
-
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    api.hostSendSignal({
-      type: 'offer',
-      sdp: offer.sdp,
-      sourceKind: source.kind,
-      sourceName: source.name,
-    });
-  }, [api, captureSourceStream, cleanupHostRtc]);
-
-  const handleSelectSource = async (source) => {
-    setSelectedSourceId(source.id);
-    if (!api) return;
-    api.setActiveBounds(source.bounds);
-
-    // Switch live track for LAN viewer
-    if (hostPcRef.current && hostStreamRef.current) {
-      try {
-        const newStream = await captureSourceStream(source.id);
-        const newTrack = newStream.getVideoTracks()[0];
-        const sender = hostPcRef.current.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender && newTrack) {
-          await sender.replaceTrack(newTrack);
-          hostStreamRef.current.getTracks().forEach((t) => t.stop());
-          hostStreamRef.current = newStream;
-          if (hostDcRef.current?.readyState === 'open') {
-            hostDcRef.current.send(
-              JSON.stringify({
-                type: 'source-meta',
-                kind: source.kind,
-                name: source.name,
-                allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
-              })
-            );
-          }
-        }
-      } catch {
-        // Ignore if window closed before switching
-      }
-    }
-
-    // Switch live track for Internet (PeerJS) viewer
-    if (internetHostCallRef.current?.peerConnection && internetHostStreamRef.current) {
-      try {
-        const newStream = await captureSourceStream(source.id);
-        const newTrack = newStream.getVideoTracks()[0];
-        const sender = internetHostCallRef.current.peerConnection
-          .getSenders()
-          .find((s) => s.track?.kind === 'video');
-        if (sender && newTrack) {
-          await sender.replaceTrack(newTrack);
-          internetHostStreamRef.current.getTracks().forEach((t) => t.stop());
-          internetHostStreamRef.current = newStream;
-          if (internetHostConnRef.current?.open) {
-            internetHostConnRef.current.send({
-              type: 'source-meta',
-              kind: source.kind,
-              name: source.name,
-              allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
-            });
-          }
-        }
-      } catch {
-        // Ignore if window closed before switching
-      }
-    }
-  };
-
-  const startInternetStreamToViewer = useCallback(
-    async (conn, peer) => {
-      if (!api || !peer || !conn) return;
-      let source = sourcesRef.current.find((s) => s.id === selectedSourceIdRef.current);
-      if (!source) {
-        const fresh = await api.getSources();
-        setSources(fresh);
-        source = fresh.find((s) => s.kind === 'screen') || fresh[0];
-        if (source) setSelectedSourceId(source.id);
-      }
-      if (!source) return;
-
-      api.setActiveBounds(source.bounds);
-
-      let stream;
-      try {
-        stream = await captureSourceStream(source.id);
-      } catch {
-        const fallback = sourcesRef.current.find((s) => s.kind === 'screen');
-        if (!fallback || fallback.id === source.id) return;
-        source = fallback;
-        setSelectedSourceId(source.id);
-        api.setActiveBounds(source.bounds);
-        stream = await captureSourceStream(source.id);
-      }
-
-      if (internetHostCallRef.current) {
+      if (!attempt.authenticated) return;
+      if (msg.type === 'offer') {
+        cleanupViewerRtc();
+        let pc;
+        const current = () => attempt.isCurrent() && viewerPcRef.current === pc;
         try {
-          internetHostCallRef.current.close();
+          pc = new RTCPeerConnection({ iceServers: [] });
+          viewerPcRef.current = pc;
+          setRemoteSourceInfo({
+            kind: msg.sourceKind || 'screen',
+            name: msg.sourceName || 'Remote Screen',
+          });
+
+          pc.onconnectionstatechange = () => {
+            if (current()) attempt.mediaState(pc.connectionState);
+          };
+          pc.ondatachannel = (event) => {
+            if (!current()) return;
+            const dc = event.channel;
+            viewerDcRef.current = dc;
+            dc.onmessage = (dcEvent) => {
+              if (!current() || viewerDcRef.current !== dc) return;
+              try {
+                const meta = JSON.parse(dcEvent.data);
+                if (meta.type === 'source-meta') {
+                  setRemoteSourceInfo({ kind: meta.kind, name: meta.name });
+                  setRemoteAllowsControl(Boolean(meta.allowRemoteControl));
+                }
+              } catch {
+                // Ignore malformed metadata.
+              }
+            };
+          };
+          pc.ontrack = (event) => {
+            if (current()) attachViewerStream(attempt, event.streams[0]);
+          };
+          pc.onicecandidate = (e) => {
+            if (current() && e.candidate) {
+              sendViewerSignal({ type: 'ice-candidate', candidate: e.candidate.toJSON() });
+            }
+          };
+
+          await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+          if (!current()) return;
+          for (const candidate of attempt.earlyCandidates || []) {
+            await pc.addIceCandidate(candidate).catch(() => {});
+          }
+          attempt.earlyCandidates = [];
+          if (!current()) return;
+          const answer = await pc.createAnswer();
+          if (!current()) return;
+          await pc.setLocalDescription(answer);
+          if (current()) sendViewerSignal({ type: 'answer', sdp: answer.sdp });
         } catch {
-          // Ignore
+          if (!pc || current()) attempt.fail('Could not set up the screen stream. Try connecting again.');
         }
-      }
-      if (internetHostStreamRef.current) {
-        internetHostStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      internetHostStreamRef.current = stream;
-
-      const call = peer.call(conn.peer, stream, {
-        metadata: { sourceKind: source.kind, sourceName: source.name },
-      });
-      internetHostCallRef.current = call;
-
-      if (conn.open) {
-        conn.send({
-          type: 'source-meta',
-          kind: source.kind,
-          name: source.name,
-          allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
-        });
+      } else if (msg.type === 'ice-candidate' && msg.candidate) {
+        const pc = viewerPcRef.current;
+        if (pc?.remoteDescription) {
+          await pc.addIceCandidate(msg.candidate).catch(() => {});
+        } else {
+          attempt.earlyCandidates ??= [];
+          if (attempt.earlyCandidates.length < 64) attempt.earlyCandidates.push(msg.candidate);
+        }
+      } else if (msg.type === 'host-control-state') {
+        setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
+      } else if (msg.type === 'clipboard') {
+        onViewerMessageRef.current?.(msg);
       }
     },
-    [api, captureSourceStream]
+    [attachViewerStream, cleanupViewerRtc, sendViewerSignal]
   );
+
+  const stopSharing = useCallback((error = '') => {
+    if (error) {
+      setShareError(error);
+      selectedSourceIdRef.current = '';
+      setSelectedSourceId('');
+    }
+    api.setActiveBounds(null);
+    if (internetOwner.current) cleanupInternetHostSession();
+    else {
+      cleanupHostRtc();
+      setConnectedViewer(null);
+      api.disconnectViewer();
+    }
+  }, [api, cleanupInternetHostSession, cleanupHostRtc]);
+
+  const shareSource = useCallback(async (id, { conn, peer, replace } = {}) => {
+    const epoch = ++epochRef.current;
+    const current = () => epochRef.current === epoch;
+    const internet = Boolean(conn);
+    const streamRef = internet ? internetHostStreamRef : hostStreamRef;
+    sharing.current = true;
+    setSwitching(true);
+    // Blank the previous track immediately while the host switches sources.
+    if (replace) streamRef.current?.getVideoTracks().forEach(track => { track.enabled = false; });
+    setShareError('');
+    api.setActiveBounds(null);
+    let next;
+    try {
+      const { source, stream, track } = await openSelectedSource(sourcesRef.current, id, navigator.mediaDevices);
+      next = stream;
+      if (!current()) return;
+      track.onended = () => {
+        if (current()) stopSharing('Sharing stopped. Choose another source before reconnecting.');
+      };
+      const metadata = {
+        type: 'source-meta', kind: source.kind, name: source.name,
+        allowRemoteControl: Boolean(source.kind === 'screen' && hostInfoRef.current?.allowRemoteControl),
+      };
+      const announce = () => {
+        if (internet && conn.open) conn.send(metadata);
+        if (!internet && hostDcRef.current?.readyState === 'open')
+          hostDcRef.current.send(JSON.stringify(metadata));
+      };
+      if (replace) {
+        const pc = internet ? internetHostCallRef.current?.peerConnection : hostPcRef.current;
+        const sender = pc?.getSenders().find(s => s.track?.kind === 'video');
+        if (!sender) throw new Error('No active video sender');
+        await sender.replaceTrack(track);
+        if (!current()) return;
+        stopStream(streamRef.current);
+      } else if (internet) {
+        const call = peer.call(conn.peer, stream, {
+          metadata: { sourceKind: source.kind, sourceName: source.name },
+        });
+        if (!call) throw new Error('No media connection');
+        internetHostCallRef.current = call;
+        call.on('error', () => {
+          if (internetHostCallRef.current === call) stopSharing('Video connection failed. Select a source and reconnect.');
+        });
+      } else {
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        hostPcRef.current = pc;
+        const dc = pc.createDataChannel('input', { ordered: true });
+        hostDcRef.current = dc;
+        dc.onopen = announce;
+        dc.onmessage = (event) => {
+          if (hostPcRef.current !== pc || !hostInfoRef.current?.allowRemoteControl) return;
+          try { api.injectInput(JSON.parse(event.data)); } catch { /* Ignore invalid input */ }
+        };
+        pc.addTrack(track, stream);
+        pc.onicecandidate = ({ candidate }) => {
+          if (candidate && hostPcRef.current === pc)
+            api.hostSendSignal({ type: 'ice-candidate', candidate: candidate.toJSON() });
+        };
+        const offer = await pc.createOffer();
+        if (!current()) return;
+        await pc.setLocalDescription(offer);
+        if (!current()) return;
+        api.hostSendSignal({ type: 'offer', sdp: offer.sdp, sourceKind: source.kind, sourceName: source.name });
+      }
+      if (track.readyState === 'ended') throw new Error('Capture ended');
+      streamRef.current = stream;
+      next = null;
+      selectedSourceIdRef.current = id;
+      setSelectedSourceId(id);
+      api.setActiveBounds(source.kind === 'screen' ? source.bounds : null);
+      announce();
+    } catch {
+      if (current()) stopSharing('Sharing stopped. We could not share that source. Select a window or screen and reconnect.');
+    } finally {
+      stopStream(next);
+      if (current()) setSwitching(false);
+    }
+  }, [api, stopSharing]);
+
+  const handleSelectSource = (source) => {
+    if (switching) return;
+    if (sharing.current) {
+      shareSource(source.id, { replace: true, conn: internetHostConnRef.current });
+    } else {
+      setShareError('');
+      selectedSourceIdRef.current = source.id;
+      setSelectedSourceId(source.id);
+    }
+  };
 
   // Internet Host (PeerJS) listener — allows phone/PC on ANY Wi-Fi or mobile data to connect
   useEffect(() => {
@@ -750,36 +693,36 @@ export default function RemoteDesktopWorkspace() {
       let authenticated = false;
       let pendingReqId = null;
 
+      const owner = crypto.randomUUID();
+      let requested = false;
+      let fileReceiveLimit;
       const promoteViewer = (viewerName) => {
-        if (internetHostConnRef.current && internetHostConnRef.current !== conn) {
-          internetHostConnRef.current.send({
-            type: 'disconnected',
-            reason: 'Another viewer connected',
-          });
-          cleanupInternetHostSession();
-        }
+        if (disposed || !conn.open || internetOwner.current !== owner) return;
         authenticated = true;
         internetHostConnRef.current = conn;
         setInternetHostViewer({
-          address: 'Internet P2P',
+          address: 'Internet',
+          fileReceiveLimit,
           name: viewerName,
           mode: 'internet',
           connectedAt: Date.now(),
         });
         conn.send({
           type: 'auth-ok',
+          fileReceiveLimit: MAX_RECEIVE_BYTES,
           hostName: hostInfoRef.current?.hostname || 'VeloxDesk PC',
           allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
           allowFileTransfer: hostInfoRef.current?.allowFileTransfer !== false,
         });
-        startInternetStreamToViewer(conn, peer);
+        shareSource(selectedSourceIdRef.current, { conn, peer });
       };
 
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
+      conn.on('data', async (msg) => {
+        if (disposed || !conn.open || !msg || typeof msg !== 'object') return;
 
         if (msg.type === 'auth') {
-          if (pendingReqId || authenticated) return;
+          if (requested) return;
+          requested = true;
           const expectedPin = String(hostInfoRef.current?.pin || '').trim();
           if (!expectedPin || String(msg.pin || '').trim() !== expectedPin) {
             conn.send({ type: 'auth-fail', reason: 'Invalid session PIN' });
@@ -793,6 +736,18 @@ export default function RemoteDesktopWorkspace() {
             return;
           }
 
+          const reserved = await api.reserveInternet(owner).catch(() => false);
+          if (disposed || !conn.open) {
+            if (reserved) api.releaseInternet(owner);
+            return;
+          }
+          if (!reserved) {
+            conn.send({ type: 'auth-fail', reason: 'Host is busy with another viewer or request.' });
+            setTimeout(() => conn.close(), 150);
+            return;
+          }
+          internetOwner.current = owner;
+          fileReceiveLimit = msg.fileReceiveLimit;
           const viewerName = String(msg.viewerName || 'Remote Device').slice(0, 64);
           if (hostInfoRef.current?.requireApproval === false) {
             promoteViewer(viewerName);
@@ -806,6 +761,7 @@ export default function RemoteDesktopWorkspace() {
             if (!internetPendingRef.current.has(reqId)) return;
             internetPendingRef.current.delete(reqId);
             pendingReqId = null;
+            cleanupInternetHostSession();
             try {
               conn.send({
                 type: 'auth-fail',
@@ -828,6 +784,7 @@ export default function RemoteDesktopWorkspace() {
             },
             reject: () => {
               pendingReqId = null;
+              cleanupInternetHostSession();
               try {
                 conn.send({ type: 'auth-fail', reason: 'Connection was declined by the host.' });
                 setTimeout(() => conn.close(), 150);
@@ -847,15 +804,18 @@ export default function RemoteDesktopWorkspace() {
           setIncomingRequest({
             requestId: reqId,
             name: viewerName,
-            address: 'Internet P2P (Any Network)',
+            address: 'Internet',
             source: 'internet',
             expiresAt,
           });
           return;
         }
 
-        if (!authenticated) return;
-
+        if (!authenticated || internetHostConnRef.current !== conn || internetOwner.current !== owner) return;
+        if (msg.type === 'clipboard' && typeof msg.text === 'string' && msg.text.length <= 8192) {
+          setClipboardOffer({ channel: 'host', text: msg.text });
+          return;
+        }
         if (msg.type === 'input') {
           if (hostInfoRef.current?.allowRemoteControl && msg.event) {
             api.injectInput({ ...msg.event, __internetAuthorized: true });
@@ -893,7 +853,7 @@ export default function RemoteDesktopWorkspace() {
           }
           pendingReqId = null;
         }
-        if (internetHostConnRef.current === conn) {
+        if (internetOwner.current === owner) {
           cleanupInternetHostSession();
         }
       });
@@ -905,6 +865,7 @@ export default function RemoteDesktopWorkspace() {
         clearTimeout(entry.timer);
       }
       internetPendingRef.current.clear();
+      setIncomingRequest(prev => prev?.source === 'internet' ? null : prev);
       cleanupInternetHostSession();
       try {
         peer.destroy();
@@ -919,12 +880,12 @@ export default function RemoteDesktopWorkspace() {
     cleanupInternetHostSession,
     getInternetHostFiles,
     internetDeviceId,
-    startInternetStreamToViewer,
+    shareSource,
   ]);
 
   // Electron IPC listeners
   useEffect(() => {
-    if (!api) return () => cleanupWebSocket();
+    if (!api) return undefined;
 
     api.getInfo().then((info) => {
       setHostInfo(info);
@@ -938,32 +899,42 @@ export default function RemoteDesktopWorkspace() {
     const unsubState = api.onHostState((info) => setHostInfo(info));
     const unsubJoined = api.onHostViewerJoined((viewer) => {
       setConnectedViewer(viewer);
-      startHostStreamToViewer();
+      shareSource(selectedSourceIdRef.current);
     });
     const unsubLeft = api.onHostViewerLeft(() => {
       setConnectedViewer(null);
       cleanupHostRtc();
     });
+    const earlyIce = new WeakMap();
     const unsubHostSignal = api.onHostSignal(async (msg) => {
+      if (msg.type === 'clipboard' && typeof msg.text === 'string' && msg.text.length <= 8192) {
+        setClipboardOffer({ channel: 'host', text: msg.text });
+        return;
+      }
       const pc = hostPcRef.current;
       if (!pc) return;
       if (msg.type === 'answer') {
-        await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+        try {
+          await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+          for (const candidate of earlyIce.get(pc) || []) await pc.addIceCandidate(candidate).catch(() => {});
+          earlyIce.delete(pc);
+        } catch {
+          if (hostPcRef.current === pc) stopSharing('Unable to start video. Select a source and reconnect.');
+        }
       } else if (msg.type === 'ice-candidate' && msg.candidate) {
         try {
-          await pc.addIceCandidate(msg.candidate);
+          if (pc.remoteDescription) await pc.addIceCandidate(msg.candidate);
+          else {
+            const waiting = earlyIce.get(pc) || [];
+            if (waiting.length < 64) waiting.push(msg.candidate);
+            earlyIce.set(pc, waiting);
+          }
         } catch {
           // Ignore stale candidate
         }
       }
     });
 
-    const unsubViewerSignal = api.onViewerSignal(handleIncomingViewerSignal);
-    const unsubViewerStatus = api.onViewerStatus((st) => {
-      if (st?.state === 'pending') {
-        setWaitingHostName(st.hostName || 'the host PC');
-      }
-    });
     const unsubFile = api.onFileEvent(applyFileEvent);
     const unsubChat = api.onChatEvent(applyChatEvent);
     const unsubIncoming = api.onHostIncomingRequest((req) => {
@@ -976,39 +947,27 @@ export default function RemoteDesktopWorkspace() {
       if (payload) setUpdaterState(payload);
     });
 
-    const unsubViewerClosed = api.onViewerClosed(() => {
-      cleanupViewerRtc();
-      setLinkReady(false);
-      setWaitingHostName('');
-      setViewerStatus((prev) => (prev === 'connected' ? 'idle' : prev));
-    });
-
     return () => {
       unsubState();
       unsubJoined();
       unsubLeft();
       unsubHostSignal();
-      unsubViewerSignal();
-      unsubViewerStatus();
-      unsubViewerClosed();
       unsubFile();
       unsubChat();
       unsubIncoming();
       unsubIncomingCancelled();
       unsubUpdater();
+      if (sharing.current && !internetOwner.current) api.disconnectViewer();
       cleanupHostRtc();
-      cleanupViewerRtc();
     };
   }, [
     api,
     applyChatEvent,
     applyFileEvent,
     cleanupHostRtc,
-    cleanupViewerRtc,
-    cleanupWebSocket,
-    handleIncomingViewerSignal,
     refreshSources,
-    startHostStreamToViewer,
+    shareSource,
+    stopSharing,
   ]);
 
   // Countdown timer for the Accept / Reject incoming connection dialog
@@ -1027,209 +986,150 @@ export default function RemoteDesktopWorkspace() {
   }, [incomingRequest]);
 
   // Cleanup WebSocket & PeerJS on unmount in mobile/browser mode
+  useEffect(() => () => {
+    viewerSessionRef.current?.stop();
+    viewerSessionRef.current = null;
+  }, []);
+
+  const waitForHostApproval = useCallback((attempt, msg) => {
+    if (attempt.authenticated) return;
+    const seconds = Math.min(60, Math.max(1, Number(msg.timeoutSec) || 45));
+    setWaitingHostName(msg.hostName || 'the host PC');
+    attempt.timeout((seconds + 5) * 1000, 'Timed out waiting for the host to accept.');
+  }, []);
+
+  // The main process tags each event with the ID of the socket that produced it.
+  // A late close or offer from a cancelled attempt must never affect the new one.
   useEffect(() => {
-    return () => {
-      cleanupWebSocket();
-      cleanupInternetViewer();
-      cleanupViewerRtc();
+    if (!api) return undefined;
+    const currentAttempt = (event) => {
+      const attempt = viewerSessionRef.current?.current;
+      return viewerTransportRef.current === 'lan' && attempt?.id === event?.attemptId ? attempt : null;
     };
-  }, [cleanupInternetViewer, cleanupViewerRtc, cleanupWebSocket]);
-
-  const connectViaBrowserWebSocket = (host, port, pin) => {
-    cleanupWebSocket();
-    cleanupViewerRtc();
-
-    const targetHost = String(host || '').trim();
-    const targetPort = Number(port) || 47890;
-    if (!targetHost) {
-      setViewerStatus('error');
-      setViewerError('Please enter a valid PC IP address.');
-      return;
-    }
-
-    let settled = false;
-    let ws;
-    try {
-      ws = new WebSocket(`ws://${targetHost}:${targetPort}`);
-    } catch (err) {
-      setViewerStatus('error');
-      setViewerError(err?.message || 'Unable to open WebSocket connection.');
-      return;
-    }
-    webWsRef.current = ws;
-
-    let timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        try {
-          ws.close();
-        } catch {
-          // Ignore
-        }
-        setWaitingHostName('');
-        setViewerStatus('error');
-        setViewerError(
-          `Connection timed out reaching ${targetHost}:${targetPort}. Make sure both devices are on the same Wi-Fi (no Guest/AP isolation) and Windows Firewall allows VeloxDesk. Tip: test http://${targetHost}:${targetPort} in this device's browser.`
-        );
+    const offSignal = api.onViewerSignal((msg) => {
+      const attempt = currentAttempt(msg);
+      if (!attempt) return;
+      if (!attempt.authenticated && msg.type !== 'disconnected') {
+        // IPC signals may arrive just before the connectHost promise resolves.
+        if (attempt.pendingSignals.length < 64) attempt.pendingSignals.push(msg);
+        return;
       }
-    }, 6000);
-
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          type: 'auth',
-          pin: String(pin || '').trim(),
-          viewerName: isNativeMobile ? 'Android Phone' : 'Web Browser',
-        })
-      );
+      handleIncomingViewerSignal(attempt, msg);
+    });
+    const offStatus = api.onViewerStatus((st) => {
+      const attempt = currentAttempt(st);
+      if (attempt && st.state === 'pending') waitForHostApproval(attempt, st);
+    });
+    const offClosed = api.onViewerClosed((event) => {
+      currentAttempt(event)?.fail('Connection to the host closed.', event.unexpected === true);
+    });
+    return () => {
+      offSignal();
+      offStatus();
+      offClosed();
     };
+  }, [api, handleIncomingViewerSignal, waitForHostApproval]);
 
-    ws.onmessage = async (event) => {
+  const approveViewer = (attempt, msg) => {
+    if (!attempt.isCurrent() || attempt.authenticated) return;
+    attempt.approve();
+    setWaitingHostName('');
+    setRemoteHostName(msg.hostName || (connectMode === 'lan' ? remoteIp : formatDeviceId(remoteDeviceId)));
+    setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
+    setLinkReady(true);
+    onViewerMessageRef.current?.({ ...msg, type: 'auth-ok' });
+  };
+
+  const viewerAuth = () => ({
+    type: 'auth',
+    pin: remotePin.trim(),
+    viewerName: isNativeMobile
+      ? (Capacitor.getPlatform() === 'ios' ? 'iOS Device' : 'Android Phone')
+      : api ? hostInfoRef.current?.hostname || 'Desktop PC' : 'Web Browser',
+    fileReceiveLimit: isNativeMobile ? 0 : MAX_RECEIVE_BYTES,
+  });
+
+  // Browser LAN and PeerJS use the same approval, file and chat protocol.
+  const handleViewerData = (attempt, msg) => {
+    if (!attempt.isCurrent() || !msg || typeof msg !== 'object') return;
+    if (msg.type === 'auth-pending') {
+      waitForHostApproval(attempt, msg);
+    } else if (msg.type === 'auth-ok') {
+      approveViewer(attempt, msg);
+    } else if (msg.type === 'auth-fail' || msg.type === 'disconnected') {
+      attempt.fail(msg.reason || 'The host ended the connection.');
+    } else if (!attempt.authenticated) {
+      return;
+    } else if (msg.type === 'source-meta') {
+      setRemoteSourceInfo({ kind: msg.kind || 'screen', name: msg.name || 'Remote Screen' });
+      setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
+    } else if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
+      const files = connectMode === 'internet' ? getInternetViewerFiles() : getWebFiles();
+      files.handleMessage(msg);
+    } else if (msg.type === 'chat-message') {
+      const text = String(msg.text || '').trim().slice(0, 2000);
+      if (!text) return;
+      applyChatEvent({
+        id: typeof msg.id === 'string' ? msg.id : `c${Date.now()}${Math.random()}`,
+        senderName: String(msg.senderName || 'Remote PC').slice(0, 64),
+        text,
+        timestamp: Number.isFinite(Number(msg.timestamp)) ? Number(msg.timestamp) : Date.now(),
+        channel: 'viewer',
+        self: false,
+      });
+    } else if (connectMode === 'lan' || msg.type === 'clipboard' || msg.type === 'host-control-state') {
+      return handleIncomingViewerSignal(attempt, msg);
+    }
+  };
+
+  const connectViaBrowserWebSocket = async (attempt) => {
+    const url = lanUrl(remoteIp, remotePort);
+    attempt.timeout(60000, 'Local network access was not granted in time.');
+    await requestLanAccess();
+    if (!attempt.isCurrent()) return;
+    const ws = new WebSocket(url);
+    webWsRef.current = ws;
+    attempt.timeout(10000, 'Could not reach the PC. Check its LAN address and network connection.');
+    ws.onopen = () => {
+      if (attempt.isCurrent()) ws.send(JSON.stringify(viewerAuth()));
+    };
+    ws.onmessage = (event) => {
+      if (!attempt.isCurrent()) return;
       let msg;
       try {
         msg = JSON.parse(event.data);
       } catch {
         return;
       }
-
-      if (msg.type === 'auth-pending') {
-        clearTimeout(timer);
-        const waitMs = ((Number(msg.timeoutSec) || 45) + 5) * 1000;
-        setWaitingHostName(msg.hostName || targetHost);
-        timer = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            try {
-              ws.close();
-            } catch {
-              // Ignore
-            }
-            setWaitingHostName('');
-            setViewerStatus('error');
-            setViewerError('Connection request timed out waiting for the host to accept.');
-          }
-        }, waitMs);
-        return;
-      }
-
-      if (msg.type === 'auth-ok') {
-        clearTimeout(timer);
-        settled = true;
-        setWaitingHostName('');
-        setRemoteHostName(msg.hostName || targetHost);
-        setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
-        setLinkReady(true);
-        return;
-      }
-
-      if (msg.type === 'auth-fail') {
-        clearTimeout(timer);
-        settled = true;
-        setWaitingHostName('');
-        setViewerStatus('error');
-        setViewerError(msg.reason || 'Invalid session PIN');
-        ws.close();
-        return;
-      }
-
-      if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
-        getWebFiles().handleMessage(msg);
-        return;
-      }
-
-      if (msg.type === 'chat-message') {
-        const text = String(msg.text || '').trim().slice(0, 2000);
-        if (!text) return;
-        applyChatEvent({
-          id: typeof msg.id === 'string' ? msg.id : `c${Date.now()}${Math.random()}`,
-          senderName: String(msg.senderName || targetHost).slice(0, 64),
-          text,
-          timestamp: Number.isFinite(Number(msg.timestamp)) ? Number(msg.timestamp) : Date.now(),
-          channel: 'viewer',
-          self: false,
-        });
-        return;
-      }
-
-      await handleIncomingViewerSignal(msg);
+      return handleViewerData(attempt, msg);
     };
-
     ws.onerror = () => {
-      clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        setViewerStatus('error');
-        setViewerError(`Could not reach ${targetHost}:${targetPort}`);
-      }
+      // Browsers report close after error. Only an abnormal close can trigger a retry.
+      if (!attempt.playing) attempt.fail('Could not open a secure LAN connection. Check the address and certificate.');
     };
-
-    ws.onclose = () => {
-      clearTimeout(timer);
-      if (webWsRef.current === ws) {
-        webWsRef.current = null;
-      }
-      webFilesRef.current?.abortAll('The other device disconnected');
-      setLinkReady(false);
-      cleanupViewerRtc();
-      setViewerStatus((prev) => (prev === 'connected' ? 'idle' : prev));
-    };
+    ws.onclose = (event) => attempt.fail('Connection to the host closed.', event?.code === 1006);
   };
 
-  const connectViaInternet = (rawId, pin) => {
-    cleanupWebSocket();
-    cleanupInternetViewer();
-    cleanupViewerRtc();
-    viewerTransportRef.current = 'internet';
-
-    const targetPeerId = normalizePeerId(rawId);
-    if (!targetPeerId) {
-      setViewerStatus('error');
-      setViewerError('Please enter a valid 9-digit Device ID (e.g. 842 915 307).');
+  const connectViaInternet = (attempt) => {
+    const targetPeerId = normalizePeerId(remoteDeviceId);
+    if (!targetPeerId || !/^\d{9}$/.test(targetPeerId.slice(PEER_PREFIX.length))) {
+      attempt.fail('Please enter the PC’s 9-digit Internet ID.');
       return;
     }
 
-    let settled = false;
-    const peer = new Peer({
-      config: { iceServers: buildIceServers(turnConfigRef.current) },
-    });
+    const peer = new Peer({ config: { iceServers: buildIceServers(turnConfigRef.current) } });
     internetViewerPeerRef.current = peer;
-
-    const failWith = (message) => {
-      if (internetViewerTimerRef.current) {
-        clearTimeout(internetViewerTimerRef.current);
-        internetViewerTimerRef.current = null;
-      }
-      if (!settled) {
-        settled = true;
-        setWaitingHostName('');
-        setViewerStatus('error');
-        setViewerError(message);
-      }
-      cleanupInternetViewer();
-    };
-
-    internetViewerTimerRef.current = setTimeout(() => {
-      failWith(
-        'Could not reach that PC over the internet. Check that VeloxDesk is open on the PC and its Internet ID shows Online.'
-      );
-    }, 15000);
-
     peer.on('error', (err) => {
-      if (err?.type === 'peer-unavailable') {
-        failWith('That Device ID is offline or incorrect. Make sure VeloxDesk is open on the PC.');
-      } else {
-        failWith(err?.message || 'Internet signaling error. Check your connection and try again.');
-      }
+      // PeerJS signaling can go offline without interrupting a live P2P session.
+      if (attempt.playing && ['network', 'disconnected', 'socket-closed', 'socket-error'].includes(err?.type)) return;
+      attempt.fail(err?.type === 'peer-unavailable'
+        ? 'That PC is offline or the Internet ID is incorrect.'
+        : err?.message || 'Internet signaling failed. Check your connection.');
     });
 
     peer.on('call', (call) => {
-      // Security: only accept media streams from the authenticated target host.
-      if (!internetAuthHostIdRef.current || call.peer !== internetAuthHostIdRef.current) {
-        try {
-          call.close();
-        } catch {
-          // Ignore
-        }
+      if (!attempt.isCurrent() || !attempt.authenticated || call.peer !== targetPeerId || internetViewerCallRef.current) {
+        call.close();
         return;
       }
       internetViewerCallRef.current = call;
@@ -1239,174 +1139,101 @@ export default function RemoteDesktopWorkspace() {
           name: call.metadata.sourceName || 'Remote Screen',
         });
       }
-      call.answer();
-      call.on('stream', (stream) => {
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = stream;
-        }
-        setViewerStatus('connected');
-      });
-      call.on('close', () => {
-        if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-      });
+      call.on('stream', (stream) => attachViewerStream(attempt, stream));
+      call.on('iceStateChanged', (state) => attempt.mediaState(state));
+      call.on('error', () => attempt.fail('The video connection was lost.', call.peerConnection?.iceConnectionState === 'failed'));
+      call.on('close', () => attempt.fail('The host stopped sharing its screen.'));
+      try {
+        call.answer();
+      } catch {
+        attempt.fail('Could not start the remote screen.');
+      }
     });
 
     peer.on('open', () => {
+      if (!attempt.isCurrent() || internetViewerConnRef.current) return;
       const conn = peer.connect(targetPeerId, { reliable: true });
+      if (!conn) {
+        attempt.fail('Unable to reach the remote PC.');
+        return;
+      }
       internetViewerConnRef.current = conn;
-
       conn.on('open', () => {
-        conn.send({
-          type: 'auth',
-          pin: String(pin || '').trim(),
-          viewerName: isNativeMobile
-            ? 'Android Phone'
-            : api
-            ? hostInfoRef.current?.hostname || 'Desktop PC'
-            : 'Web Browser',
-        });
+        if (attempt.isCurrent()) conn.send(viewerAuth());
       });
-
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-
-        if (msg.type === 'auth-pending') {
-          if (internetViewerTimerRef.current) clearTimeout(internetViewerTimerRef.current);
-          const waitMs = ((Number(msg.timeoutSec) || 45) + 5) * 1000;
-          setWaitingHostName(msg.hostName || formatDeviceId(rawId));
-          internetViewerTimerRef.current = setTimeout(() => {
-            failWith('Connection request timed out waiting for the host to accept.');
-          }, waitMs);
-          return;
-        }
-
-        if (msg.type === 'auth-ok') {
-          if (internetViewerTimerRef.current) {
-            clearTimeout(internetViewerTimerRef.current);
-            internetViewerTimerRef.current = null;
-          }
-          settled = true;
-          internetAuthHostIdRef.current = targetPeerId;
-          setWaitingHostName('');
-          setRemoteHostName(msg.hostName || formatDeviceId(rawId));
-          setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
-          setLinkReady(true);
-          return;
-        }
-
-        if (msg.type === 'auth-fail') {
-          failWith(msg.reason || 'Invalid session PIN');
-          return;
-        }
-
-        if (msg.type === 'source-meta') {
-          setRemoteSourceInfo({ kind: msg.kind || 'screen', name: msg.name || 'Remote Screen' });
-          setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
-          return;
-        }
-
-        if (msg.type === 'host-control-state') {
-          setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
-          return;
-        }
-
-        if (msg.type === 'disconnected') {
-          cleanupInternetViewer();
-          cleanupViewerRtc();
-          setLinkReady(false);
-          setViewerStatus('error');
-          setViewerError(msg.reason || 'Disconnected by remote host.');
-          return;
-        }
-
-        if (msg.type === 'chat-message') {
-          const text = String(msg.text || '').trim().slice(0, 2000);
-          if (!text) return;
-          applyChatEvent({
-            id: typeof msg.id === 'string' ? msg.id : `c${Date.now()}`,
-            senderName: String(msg.senderName || 'Remote PC').slice(0, 64),
-            text,
-            timestamp: Number.isFinite(Number(msg.timestamp)) ? Number(msg.timestamp) : Date.now(),
-            channel: 'viewer',
-            self: false,
-          });
-          return;
-        }
-
-        if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
-          getInternetViewerFiles().handleMessage(msg);
-        }
-      });
-
-      conn.on('close', () => {
-        if (internetViewerConnRef.current === conn) {
-          internetViewerFilesRef.current?.abortAll('The other device disconnected');
-          cleanupInternetViewer();
-          cleanupViewerRtc();
-          setLinkReady(false);
-          setWaitingHostName('');
-          setViewerStatus((prev) => (prev === 'connected' ? 'idle' : prev));
-        }
-      });
+      conn.on('data', (msg) => handleViewerData(attempt, msg));
+      conn.on('error', () => attempt.fail('Connection to the host failed.', conn.peerConnection?.iceConnectionState === 'failed'));
+      conn.on('close', () => attempt.fail('Connection to the host closed.'));
     });
   };
 
-  const handleConnectRemote = async (e) => {
-    e.preventDefault();
-    cancelPendingRef.current = false;
-    setWaitingHostName('');
-    setViewerError('');
-    setViewerStatus('connecting');
-
-    if (connectMode === 'internet') {
-      connectViaInternet(remoteDeviceId, remotePin);
+  const openViewer = async (attempt) => {
+    if (connectMode === 'internet') return connectViaInternet(attempt);
+    if (!api) return connectViaBrowserWebSocket(attempt);
+    attempt.pendingSignals = [];
+    const res = await api.connectHost({
+      attemptId: attempt.id,
+      host: remoteIp,
+      port: remotePort,
+      pin: remotePin,
+      viewerName: hostInfo?.hostname,
+    });
+    if (!attempt.isCurrent()) return;
+    if (!res.ok) {
+      attempt.fail(res.error || 'Unable to connect.');
       return;
     }
-
-    viewerTransportRef.current = 'lan';
-
-    if (api) {
-      const res = await api.connectHost({
-        host: remoteIp,
-        port: remotePort,
-        pin: remotePin,
-        viewerName: hostInfo?.hostname,
-      });
-
-      setWaitingHostName('');
-
-      if (!res.ok) {
-        if (cancelPendingRef.current) {
-          cancelPendingRef.current = false;
-          setViewerStatus('idle');
-          return;
-        }
-        setViewerStatus('error');
-        setViewerError(res.error || 'Unable to connect.');
-        return;
-      }
-
-      setRemoteHostName(res.hostName || remoteIp);
-      setRemoteAllowsControl(Boolean(res.allowRemoteControl));
-      setLinkReady(true);
-      return;
-    }
-
-    connectViaBrowserWebSocket(remoteIp, remotePort, remotePin);
+    approveViewer(attempt, res);
+    for (const msg of attempt.pendingSignals) handleIncomingViewerSignal(attempt, msg);
+    attempt.pendingSignals = [];
   };
 
-  const handleDisconnectRemote = async () => {
-    cancelPendingRef.current = true;
-    setWaitingHostName('');
-    if (viewerTransportRef.current === 'internet') {
-      cleanupInternetViewer();
-    } else if (api) {
-      await api.disconnectHost();
-    } else {
-      cleanupWebSocket();
+  const handleConnectRemote = (e) => {
+    e.preventDefault();
+    if (viewerSessionRef.current) return;
+    viewerTransportRef.current = connectMode;
+    setViewerError('');
+    if (!/^\d{6}$/.test(remotePin.trim())) {
+      setViewerError('Enter the six digits shown on the host PC.');
+      return;
     }
-    cleanupViewerRtc();
-    setLinkReady(false);
+    setViewerStatus('connecting');
+    setReconnecting(false);
+    // Reuse the original target during a retry even if the form has been edited.
+    const session = createViewerSession({
+      open: openViewer,
+      close: () => {
+        setRemoteFileReceiveLimit(undefined);
+        if (connectMode === 'internet') cleanupInternetViewer();
+        else if (api) api.disconnectHost().catch(() => {});
+        else cleanupWebSocket();
+        cleanupViewerRtc();
+        setLinkReady(false);
+        setWaitingHostName('');
+      },
+      onConnected: () => {
+        setReconnecting(false);
+        setViewerStatus('connected');
+      },
+      onRetry: () => {
+        setReconnecting(true);
+        setViewerStatus('connecting');
+      },
+      onFailure: (reason) => {
+        viewerSessionRef.current = null;
+        setReconnecting(false);
+        setViewerStatus('error');
+        setViewerError(reason);
+      },
+    });
+    viewerSessionRef.current = session;
+    session.start();
+  };
+
+  const handleDisconnectRemote = () => {
+    viewerSessionRef.current?.stop();
+    viewerSessionRef.current = null;
+    setReconnecting(false);
     setViewerStatus('idle');
     setViewerError('');
   };
@@ -1561,7 +1388,9 @@ export default function RemoteDesktopWorkspace() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  const viewerBusy = viewerStatus === 'connecting' || viewerStatus === 'connected';
   const activeHostViewer = connectedViewer || internetHostViewer;
+  useAdaptiveVideo(() => hostPcRef.current || internetHostCallRef.current?.peerConnection, Boolean(activeHostViewer));
   const hostUsesInternet = !connectedViewer && Boolean(internetHostViewer);
 
   const fileTargets = [];
@@ -1574,15 +1403,49 @@ export default function RemoteDesktopWorkspace() {
       ? activeHostViewer?.name || 'the connected viewer'
       : remoteHostName || (connectMode === 'internet' ? formatDeviceId(remoteDeviceId) : remoteIp) || 'the remote PC';
 
+  useEffect(() => {
+    setClipboardOffer(previous => {
+      if ((previous?.channel === 'host' && !activeHostViewer) ||
+          (previous?.channel === 'viewer' && !linkReady)) return null;
+      return previous;
+    });
+  }, [linkReady, activeHostViewer]);
+
+  // Hold the intended session across async clipboard permission prompts.
+  const clipboardSession = activeFileTarget === 'viewer'
+    ? viewerSessionRef.current?.current : epochRef.current;
+  const sendClipboard = (text) => {
+    const msg = { type: 'clipboard', text };
+    if (activeFileTarget === 'host') {
+      if (epochRef.current !== clipboardSession || !sharing.current) return false;
+      if (hostUsesInternet) {
+        if (!internetHostConnRef.current?.open) return false;
+        internetHostConnRef.current.send(msg);
+      } else api.hostSendSignal(msg);
+    } else {
+      if (!clipboardSession?.isCurrent() || !clipboardSession.authenticated) return false;
+      if (viewerTransportRef.current === 'internet') {
+        if (!internetViewerConnRef.current?.open) return false;
+        internetViewerConnRef.current.send(msg);
+      } else sendViewerSignal(msg);
+    }
+    return true;
+  };
+
+  const fileRoute = getTransferRoute({
+    target: activeFileTarget,
+    viewerTransport: viewerTransportRef.current,
+    hostUsesInternet,
+    isElectron,
+    peerReceiveLimit: activeFileTarget === 'host' ? activeHostViewer?.fileReceiveLimit : remoteFileReceiveLimit,
+  });
+
   const handleSendFiles = async (fileList) => {
     const files = Array.from(fileList || []);
-    if (files.length === 0 || !activeFileTarget) return;
-    if (activeFileTarget === 'viewer' && viewerTransportRef.current === 'internet') {
-      getInternetViewerFiles().sendFiles(files);
-      return;
-    }
-    if (activeFileTarget === 'host' && hostUsesInternet) {
-      getInternetHostFiles().sendFiles(files);
+    if (files.length === 0 || !activeFileTarget || !fileRoute.sendLimit) return;
+    if (fileRoute.internet) {
+      const endpoint = activeFileTarget === 'viewer' ? getInternetViewerFiles() : getInternetHostFiles();
+      endpoint.sendFiles(files);
       return;
     }
     if (api) {
@@ -1693,7 +1556,7 @@ export default function RemoteDesktopWorkspace() {
                   )}
                 </div>
                 <p className="text-xs text-slate-500">
-                  No same Wi-Fi needed: share your <strong>Internet ID</strong> and <strong>Session PIN</strong> to connect from mobile data or anywhere. (LAN IP also works on the same Wi-Fi.)
+                  Only share your ID and PIN with someone you trust. One viewer can connect at a time.
                 </p>
               </div>
 
@@ -1752,7 +1615,7 @@ export default function RemoteDesktopWorkspace() {
                     <RefreshCw className="w-4 h-4" />
                   </button>
                 </div>
-                <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
+                {hostInfo?.serverRunning && <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
                   <Wifi className="w-4 h-4 text-indigo-600 shrink-0" />
                   <div>
                     <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
@@ -1774,7 +1637,7 @@ export default function RemoteDesktopWorkspace() {
                       <Copy className="w-4 h-4" />
                     )}
                   </button>
-                </div>
+                </div>}
 
                 <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
                   <KeyRound className="w-4 h-4 text-purple-600 shrink-0" />
@@ -1809,6 +1672,8 @@ export default function RemoteDesktopWorkspace() {
                 </div>
               </div>
             </div>
+
+            <LanPairing local api={api} info={hostInfo} setInfo={setHostInfo} />
 
             {/* Auto-updater status banner */}
             {updaterState.status !== 'idle' && (
@@ -1884,144 +1749,15 @@ export default function RemoteDesktopWorkspace() {
           </>
         ) : (
           <div className="space-y-3">
-            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#b855ff] via-[#6366f1] to-[#3b66ff] flex items-center justify-center text-white shrink-0">
-                    <Smartphone className="w-4 h-4" />
-                  </div>
-                  <h1 className="text-base sm:text-lg font-bold text-slate-900">
-                    {mobileDevice.deviceName || (isNativeMobile ? 'VeloxDesk Mobile' : 'VeloxDesk Web Viewer')}
-                  </h1>
-                  <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
-                    v{APP_VERSION}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Connect to a Windows/macOS PC from mobile data, any Wi-Fi, or LAN — no same Wi-Fi needed.
-                  {isNativeMobile ? ' (Incoming screen hosting is desktop-only.)' : ''}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-                <button
-                  type="button"
-                  onClick={handleCheckUpdates}
-                  disabled={updaterState.status === 'checking'}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-60 cursor-pointer"
-                  title="Check GitHub Releases for a newer VeloxDesk version"
-                >
-                  <DownloadCloud className="w-4 h-4 text-indigo-600" />
-                  {updaterState.status === 'checking' ? 'Checking...' : 'Check Updates'}
-                </button>
-
-                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
-                  <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-emerald-700 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      Internet ID (Ready)
-                    </div>
-                    <div className="text-sm font-mono font-bold text-slate-900 tracking-wider">
-                      {formatDeviceId(internetDeviceId)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(formatDeviceId(internetDeviceId), 'internet-id')}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-emerald-700 cursor-pointer"
-                    title="Copy Internet Device ID"
-                  >
-                    {copiedField === 'internet-id' ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const fresh = generateNineDigitId();
-                      saveDeviceId(fresh);
-                      setInternetDeviceId(fresh);
-                    }}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-emerald-700 cursor-pointer"
-                    title="Generate New Internet ID"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
-                  <Wifi className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
-                      My LAN IP
-                    </div>
-                    <div className="text-sm font-mono font-bold text-slate-900">
-                      {mobileDevice.primaryIp || (loadingMobileIp ? 'Detecting...' : 'Hidden by OS/Browser')}
-                    </div>
-                  </div>
-                  {mobileDevice.primaryIp && (
-                    <button
-                      type="button"
-                      onClick={() => copyText(mobileDevice.primaryIp, 'ip')}
-                      className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                      title="Copy IP Address"
-                    >
-                      {copiedField === 'ip' ? (
-                        <Check className="w-4 h-4 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-4 h-4" />
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={refreshMobileDeviceInfo}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                    title="Refresh LAN IP"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${loadingMobileIp ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
-                  <KeyRound className="w-4 h-4 text-purple-600 shrink-0" />
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
-                      Session PIN
-                    </div>
-                    <div className="text-sm font-mono font-bold text-slate-900 tracking-wider">
-                      {mobilePin}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(mobilePin, 'pin')}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                    title="Copy PIN"
-                  >
-                    {copiedField === 'pin' ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const fresh = generateSixDigitPin();
-                      savePin(fresh);
-                      setMobilePin(fresh);
-                    }}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                    title="Generate New PIN"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+            <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <Smartphone className="w-4 h-4" /> Viewer · v{APP_VERSION}
+              </span>
+              <button type="button" onClick={handleCheckUpdates} disabled={updaterState.status === 'checking'}
+                className="inline-flex items-center gap-1.5 text-indigo-600 hover:underline disabled:opacity-60">
+                <DownloadCloud className="w-4 h-4" />
+                {updaterState.status === 'checking' ? 'Checking…' : 'Check updates'}
+              </button>
             </div>
 
             {updaterState.status !== 'idle' && (
@@ -2076,12 +1812,12 @@ export default function RemoteDesktopWorkspace() {
                 <div>
                   <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                     <PlugZap className="w-4 h-4 text-indigo-600" />
-                    Connect to a Windows Laptop or PC
+                    Connect to a PC
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
                     {connectMode === 'internet'
-                      ? 'Works over mobile data (4G/5G) or any Wi-Fi — no same network needed.'
-                      : 'Direct connection when both devices are on the same Wi-Fi / LAN.'}
+                      ? 'Enter the Internet ID and session PIN shown on the host computer.'
+                      : 'Use an address covered by the host’s trusted TLS certificate. Otherwise, choose Internet ID.'}
                   </p>
                 </div>
 
@@ -2089,6 +1825,7 @@ export default function RemoteDesktopWorkspace() {
                   <div className="inline-flex bg-slate-100 p-1 rounded-xl text-[11px] font-semibold">
                     <button
                       type="button"
+                      disabled={viewerBusy}
                       onClick={() => {
                         setConnectMode('internet');
                         setViewerError('');
@@ -2104,6 +1841,7 @@ export default function RemoteDesktopWorkspace() {
                     </button>
                     <button
                       type="button"
+                      disabled={viewerBusy}
                       onClick={() => {
                         setConnectMode('lan');
                         setViewerError('');
@@ -2119,7 +1857,7 @@ export default function RemoteDesktopWorkspace() {
                     </button>
                   </div>
 
-                  {isElectron && connectMode === 'lan' && viewerStatus !== 'connected' && (
+                  {isElectron && connectMode === 'lan' && !viewerBusy && (
                     <button
                       type="button"
                       onClick={() => {
@@ -2143,7 +1881,7 @@ export default function RemoteDesktopWorkspace() {
                     </label>
                     <input
                       id="rd-device-id"
-                      name="remoteDeviceId"
+                      name="remoteDeviceId" disabled={viewerBusy}
                       type="text"
                       inputMode="numeric"
                       value={remoteDeviceId}
@@ -2157,11 +1895,11 @@ export default function RemoteDesktopWorkspace() {
                   <>
                     <div className="sm:col-span-5">
                       <label htmlFor="rd-ip" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        PC LAN IP Address
+                        PC address or DNS name
                       </label>
                       <input
                         id="rd-ip"
-                        name="remoteIp"
+                        name="remoteIp" disabled={viewerBusy}
                         type="text"
                         value={remoteIp}
                         onChange={(e) => setRemoteIp(e.target.value)}
@@ -2176,7 +1914,7 @@ export default function RemoteDesktopWorkspace() {
                       </label>
                       <input
                         id="rd-port"
-                        name="remotePort"
+                        name="remotePort" disabled={viewerBusy}
                         type="text"
                         value={remotePort}
                         onChange={(e) => setRemotePort(e.target.value)}
@@ -2189,12 +1927,12 @@ export default function RemoteDesktopWorkspace() {
                 )}
                 <div className="sm:col-span-3">
                   <label htmlFor="rd-pin" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Session PIN
+                    PC session PIN
                   </label>
                   <input
                     id="rd-pin"
-                    name="remotePin"
-                    type="text"
+                    name="remotePin" disabled={viewerBusy}
+                    type="password" maxLength={6} autoComplete="one-time-code"
                     inputMode="numeric"
                     value={remotePin}
                     onChange={(e) => setRemotePin(e.target.value)}
@@ -2204,26 +1942,37 @@ export default function RemoteDesktopWorkspace() {
                   />
                 </div>
                 <div className="sm:col-span-2 flex items-end">
-                  {viewerStatus === 'connected' || linkReady || waitingHostName ? (
+                  {viewerStatus === 'connected' || viewerStatus === 'connecting' ? (
                     <button
                       type="button"
                       onClick={handleDisconnectRemote}
                       className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-semibold py-2.5 px-3 rounded-lg cursor-pointer"
                     >
                       <Power className="w-4 h-4" />
-                      {waitingHostName ? 'Cancel' : 'End'}
+                      {viewerStatus === 'connected' ? 'End' : 'Cancel'}
                     </button>
                   ) : (
                     <button
                       type="submit"
-                      disabled={viewerStatus === 'connecting'}
                       className="w-full inline-flex items-center justify-center gap-1.5 bg-[#f43e63] hover:bg-[#e12d52] disabled:opacity-60 text-white text-sm font-semibold py-2.5 px-3 rounded-lg cursor-pointer"
                     >
-                      {viewerStatus === 'connecting' ? 'Connecting...' : 'Connect'}
+                      Connect
                     </button>
                   )}
                 </div>
               </form>
+
+              {isElectron && connectMode === 'lan' && (
+                <LanPairing api={api} info={hostInfo} setInfo={setHostInfo}
+                  host={remoteIp} port={remotePort} busy={viewerBusy}
+                  select={(host, port) => { setRemoteIp(host); setRemotePort(port); setRemotePin(''); }} />
+              )}
+
+              {reconnecting && !waitingHostName && !linkReady && (
+                <p role="status" className="text-xs text-slate-600">
+                  Connection lost. Retrying once. The host may need to approve again.
+                </p>
+              )}
 
               {connectMode === 'internet' && (
                 <div className="pt-1 space-y-2">
@@ -2370,7 +2119,7 @@ export default function RemoteDesktopWorkspace() {
                 </div>
               </div>
 
-              <div className="relative aspect-video bg-slate-950 flex items-center justify-center touch-none">
+              <div className="relative aspect-video min-h-48 bg-slate-950 flex items-center justify-center touch-none">
                 <video
                   ref={remoteVideoRef}
                   autoPlay
@@ -2404,14 +2153,19 @@ export default function RemoteDesktopWorkspace() {
                           : 'Authenticating & establishing WebRTC peer stream...'
                         : 'No active remote session'}
                     </p>
-                    <p className="text-xs text-slate-500">
-                      Enter the Windows PC&apos;s Internet ID (or LAN IP) and 6-digit PIN above to stream its screen and control it via mouse, keyboard, or touch.
+                    <p className="text-xs text-slate-400">
+                      Once the host approves, the shared window or display will appear here.
                     </p>
                   </div>
                 )}
               </div>
 
               {/* Mobile / Virtual Keyboard & Quick Keys Bar */}
+              {viewerStatus === 'connected' && (
+                <div className="bg-slate-900 px-4 py-1">
+                  <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection} />
+                </div>
+              )}
               {viewerStatus === 'connected' && showVirtualKeyboard && (
                 <div className="bg-slate-900 border-t border-slate-800 p-3 space-y-2.5">
                   <div className="flex flex-wrap gap-1.5">
@@ -2455,23 +2209,35 @@ export default function RemoteDesktopWorkspace() {
               )}
             </div>
 
-            <FileTransferPanel
+            {activeFileTarget && (
+              <ClipboardTools key={activeFileTarget + fileTargetLabel} name={fileTargetLabel} send={sendClipboard}
+                offer={clipboardOffer?.channel === activeFileTarget ? clipboardOffer : null}
+                clear={() => setClipboardOffer(null)} />
+            )}
+
+            {(isElectron || activeFileTarget || fileTransfers.length > 0) && <FileTransferPanel
               targets={fileTargets}
               activeTarget={activeFileTarget}
               onChangeTarget={setFileTarget}
               targetLabel={fileTargetLabel}
               transfers={fileTransfers}
               onSendFiles={handleSendFiles}
-              onBrowse={api ? () => api.pickAndSendFiles(activeFileTarget) : undefined}
+              route={fileRoute}
+              isNativeMobile={isNativeMobile}
+              onBrowse={fileRoute.useNativePicker ? () => api.pickAndSendFiles(activeFileTarget) : undefined}
               onCancel={handleCancelFile}
               onReveal={(p) => api?.revealFile(p)}
               onOpenFolder={() => api?.openReceivedFolder()}
               onClear={handleClearFinished}
               isElectron={isElectron}
               receiveEnabled={hostInfo?.allowFileTransfer !== false}
-            />
+            />}
 
-            {!isElectron && (
+            <SessionHistory
+              hostName={viewerStatus === 'connected' ? remoteHostName : ''}
+              viewerName={activeHostViewer && !switching ? activeHostViewer.name : ''} />
+
+            {!isElectron && (activeFileTarget || chatMessages.length > 0) && (
               <ChatBoxPanel
                 targets={fileTargets}
                 activeTarget={activeFileTarget}
@@ -2508,15 +2274,19 @@ export default function RemoteDesktopWorkspace() {
                 </button>
               </div>
 
+              {shareError && <p role="alert" className="text-sm text-rose-700">{shareError}</p>}
+              {switching && <p role="status" className="text-xs text-slate-600">Starting screen capture…</p>}
               <div className="rounded-xl bg-[#eff3ff] border border-indigo-100 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                     <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    Allow Remote Mouse &amp; Keyboard
+                    {api.platform === 'win32' ? 'Allow remote mouse and keyboard' : 'View only on this host'}
                   </div>
                   <button
                     type="button"
                     role="switch"
+                    aria-label="Allow remote mouse and keyboard"
+                    disabled={api.platform !== 'win32'}
                     aria-checked={Boolean(hostInfo?.allowRemoteControl)}
                     onClick={async () => {
                       const next = !hostInfo?.allowRemoteControl;
@@ -2549,6 +2319,7 @@ export default function RemoteDesktopWorkspace() {
                   <button
                     type="button"
                     role="switch"
+                    aria-label="Allow incoming files"
                     aria-checked={hostInfo?.allowFileTransfer !== false}
                     onClick={async () => {
                       const updated = await api.setFileTransfer(hostInfo?.allowFileTransfer === false);
@@ -2574,6 +2345,7 @@ export default function RemoteDesktopWorkspace() {
                   <button
                     type="button"
                     role="switch"
+                    aria-label="Require connection approval"
                     aria-checked={hostInfo?.requireApproval !== false}
                     onClick={async () => {
                       const updated = await api.setRequireApproval(hostInfo?.requireApproval === false);
@@ -2598,22 +2370,7 @@ export default function RemoteDesktopWorkspace() {
                     </span>
                     <button
                       type="button"
-                      onClick={async () => {
-                        if (connectedViewer) {
-                          await api.disconnectViewer();
-                          setConnectedViewer(null);
-                          cleanupHostRtc();
-                        }
-                        if (internetHostViewer) {
-                          if (internetHostConnRef.current?.open) {
-                            internetHostConnRef.current.send({
-                              type: 'disconnected',
-                              reason: 'Host ended the session',
-                            });
-                          }
-                          cleanupInternetHostSession();
-                        }
-                      }}
+                      onClick={() => stopSharing()}
                       className="text-rose-600 hover:text-rose-800 font-semibold cursor-pointer"
                     >
                       Disconnect
@@ -2625,10 +2382,10 @@ export default function RemoteDesktopWorkspace() {
                     <span className="font-mono font-semibold text-emerald-700">
                       {formatDeviceId(internetDeviceId)}
                     </span>{' '}
-                    or LAN{' '}
+                    {hostInfo?.serverRunning && <>or LAN{' '}
                     <span className="font-mono font-semibold text-slate-700">
                       {hostInfo?.primaryIp}:{hostInfo?.port}
-                    </span>
+                    </span></>}
                   </div>
                 )}
               </div>
@@ -2636,7 +2393,7 @@ export default function RemoteDesktopWorkspace() {
               <div className="space-y-2">
                 <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                   <Monitor className="w-3.5 h-3.5" />
-                  Screens (Full Control Supported)
+                  {api.platform === 'win32' ? 'Screens (control supported)' : 'Screens (view only)'}
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   {screenSources.map((src) => {
@@ -2728,7 +2485,7 @@ export default function RemoteDesktopWorkspace() {
                     Incoming Connection Request
                   </h3>
                   <p className="text-xs text-slate-600 mt-1">
-                    A device entered your valid Session PIN and wants to connect to this PC.
+                    A viewer entered your PIN. Accept only if you recognize this request.
                   </p>
                 </div>
               </div>
@@ -2741,7 +2498,7 @@ export default function RemoteDesktopWorkspace() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500 text-xs">IP Address</span>
+                  <span className="text-slate-500 text-xs">Connection</span>
                   <span className="font-mono font-semibold text-slate-900">
                     {incomingRequest.address}
                   </span>
@@ -2754,6 +2511,11 @@ export default function RemoteDesktopWorkspace() {
                 </div>
               </div>
 
+              <p className="text-sm text-slate-700 break-words">
+                {selectedSourceId ? <>Share <strong>{sources.find(s => s.id === selectedSourceId)?.name}</strong>
+                  {hostInfo?.allowRemoteControl && screenSources.some(s => s.id === selectedSourceId)
+                    ? ' with mouse and keyboard control' : ' in view-only mode'}?</> : 'No source is available. Reject and select a source before trying again.'}
+              </p>
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -2765,6 +2527,7 @@ export default function RemoteDesktopWorkspace() {
                 </button>
                 <button
                   type="button"
+                  disabled={!selectedSourceId}
                   onClick={() => handleRespondIncoming(true)}
                   className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm cursor-pointer transition-colors"
                 >

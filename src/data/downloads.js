@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { compareVersions, identifyInstaller } from '../lib/releaseAssets.js';
 
 export const GITHUB_REPO = 'dcquijano/VeloxDesk';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const GITHUB_ACTIONS_URL = `https://github.com/${GITHUB_REPO}/actions`;
-export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100`;
 
 export const PLATFORM_ORDER = ['Windows', 'macOS', 'Android', 'iOS'];
 
@@ -13,9 +14,9 @@ export const PLATFORMS = {
     fileType: '.exe installer',
     role: 'Host + viewer (full remote control)',
     installSteps: [
-      'Run the downloaded setup file and follow the installation wizard.',
-      'The installer is not code-signed yet: if SmartScreen appears, click "More info" → "Run anyway".',
-      'Allow VeloxDesk through Windows Firewall on Private networks so other devices can connect.',
+      'Verify the installer source before running setup. Current Windows builds are unsigned.',
+      'Share the Internet ID and PIN only with the viewer you expect. Approve the session on the PC.',
+      'LAN requires a TLS certificate trusted by the viewing device.',
     ],
     buildCommand: 'npm.cmd run electron:build',
     buildNote: 'Run on Windows to produce release\\VeloxDesk-Setup-<version>.exe, or download from GitHub Releases.',
@@ -26,8 +27,8 @@ export const PLATFORMS = {
     fileType: '.dmg disk image',
     role: 'Viewer + screen sharing',
     installSteps: [
+      'Current macOS builds are not notarized. Verify the source before installing.',
       'Open the .dmg and drag VeloxDesk into Applications.',
-      'The app is not notarized yet: on first launch, right-click VeloxDesk → Open.',
       'Grant Screen Recording permission in System Settings → Privacy & Security.',
     ],
     buildCommand: 'npm run electron:build:mac',
@@ -41,22 +42,24 @@ export const PLATFORMS = {
     role: 'Viewer with touch control',
     installSteps: [
       'Download the .apk on your Android phone or tablet.',
-      'Allow "Install unknown apps" for your browser or file manager when prompted.',
-      "Open VeloxDesk and enter your PC's LAN IP address and session PIN.",
+      'Verify the installer source. If an earlier debug installation blocks the upgrade, back up any app data before removing it.',
+      'Enter your computer’s Internet ID and session PIN. Approve the connection on your computer.',
+      'For LAN, allow local network access and use a TLS certificate trusted by this device.',
     ],
     buildCommand: 'npm.cmd run android:build',
     buildNote:
-      'Needs the Android SDK (Platform 37) and JDK 21, or download the built .apk from GitHub Releases.',
+      'Local release builds require Android SDK 37, JDK 21 and signing credentials. See the README for setup.',
     githubHosted: true,
   },
   iOS: {
-    detail: 'iPhone & iPad (iOS 14+)',
+    detail: 'iPhone & iPad (iOS 16+)',
     fileType: '.ipa package',
     role: 'Viewer with touch control',
     installSteps: [
       'iOS does not allow installing apps directly from a website link.',
-      'Install through TestFlight, or sideload the .ipa with AltStore or Sideloadly.',
-      "Open VeloxDesk and enter your PC's LAN IP address and session PIN.",
+      'The .ipa is unsigned. Sideload it with AltStore or Sideloadly.',
+      'Enter your computer’s Internet ID and session PIN. Approve the connection on your computer.',
+      'For LAN, allow local network access and use a TLS certificate trusted by this device.',
     ],
     buildCommand: 'npm install && npm run ios:sync && npm run ios:open',
     buildNote:
@@ -69,7 +72,7 @@ export function detectPlatform() {
   if (typeof navigator === 'undefined') return 'Windows';
   const ua = navigator.userAgent || '';
   if (/Android/i.test(ua)) return 'Android';
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return 'iOS';
   if (/Macintosh|Mac OS X/i.test(ua)) return 'macOS';
   return 'Windows';
 }
@@ -102,17 +105,6 @@ function emptyPlatforms(version = APP_VERSION) {
   };
 }
 
-function matchAssetToPlatform(name) {
-  const lower = String(name || '').toLowerCase();
-  if (lower.endsWith('.exe') && !lower.includes('uninstaller') && !lower.includes('blockmap')) {
-    return 'Windows';
-  }
-  if (lower.endsWith('.dmg')) return 'macOS';
-  if (lower.endsWith('.apk') && !lower.includes('unsigned')) return 'Android';
-  if (lower.endsWith('.ipa')) return 'iOS';
-  return null;
-}
-
 async function fetchLocalManifest() {
   try {
     const res = await fetch(`${import.meta.env.BASE_URL}downloads/manifest.json`, {
@@ -137,39 +129,51 @@ async function fetchLocalManifest() {
   }
 }
 
-async function fetchGitHubManifest() {
-  try {
-    const res = await fetch(GITHUB_LATEST_RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json' },
-      cache: 'no-store',
-    });
-    if (!res.ok) return null;
-    const release = await res.json();
-    const version = String(release.tag_name || APP_VERSION).replace(/^v/i, '');
-    const platforms = emptyPlatforms(version);
+// Desktop and mobile assets arrive separately. Pick the newest ready installer
+// for each platform independently, including older builds during a rollout.
+export function selectReleaseManifest(releases) {
+  const stable = releases
+    .filter((r) => !r.draft && !r.prerelease && /^v?\d+\.\d+\.\d+$/i.test(r.tag_name))
+    .map((r) => ({ ...r, version: r.tag_name.replace(/^v/i, '') }))
+    .sort((a, b) => compareVersions(b.version, a.version));
+  if (!stable.length) return null;
+
+  const latest = stable[0];
+  const platforms = emptyPlatforms(latest.version);
+  for (const release of stable) {
     for (const asset of release.assets || []) {
-      const platform = matchAssetToPlatform(asset.name);
-      if (!platform || platforms[platform].available) continue;
+      const installer = identifyInstaller(asset.name);
+      if (!installer || installer.version !== release.version) continue;
+      const { platform, version } = installer;
+      if (platforms[platform].available || asset.state !== 'uploaded' || !asset.size) continue;
+      if (!asset.browser_download_url?.startsWith(`${GITHUB_RELEASES_URL}/download/${release.tag_name}/`)) continue;
       platforms[platform] = {
         available: true,
         fileName: asset.name,
-        version: extractVersion(asset.name, version),
+        version,
         url: asset.browser_download_url,
         size: asset.size,
         updatedAt: asset.updated_at,
         source: 'github',
       };
     }
-    return {
-      version,
-      generatedAt: release.published_at || new Date().toISOString(),
-      source: 'github',
-      releaseUrl: release.html_url || GITHUB_RELEASES_URL,
-      platforms,
-    };
-  } catch {
-    return null;
   }
+  return {
+    version: latest.version,
+    generatedAt: latest.published_at,
+    source: 'github',
+    releaseUrl: latest.html_url || GITHUB_RELEASES_URL,
+    platforms,
+  };
+}
+
+export async function fetchGitHubManifest() {
+  const res = await fetch(GITHUB_RELEASES_API, {
+    headers: { Accept: 'application/vnd.github+json' },
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`Could not check GitHub Releases (HTTP ${res.status}).`);
+  return selectReleaseManifest(await res.json());
 }
 
 // Shared across components so manifests are fetched once per page load.
@@ -180,7 +184,10 @@ async function loadCombinedManifest() {
   const hasAllLocal = local && PLATFORM_ORDER.every((os) => local.platforms?.[os]?.available);
   if (hasAllLocal) return local;
 
-  const github = await fetchGitHubManifest();
+  const github = await fetchGitHubManifest().catch((error) => {
+    if (!local) throw error;
+    return null;
+  });
   if (local && github) {
     // Prefer locally served files on localhost, fill missing OS (e.g. macOS/iOS) from GitHub Releases.
     const merged = { ...local.platforms };
@@ -195,7 +202,7 @@ async function loadCombinedManifest() {
   if (github) return github;
 
   return {
-    version: '1.0.0',
+    version: APP_VERSION,
     generatedAt: new Date().toISOString(),
     source: 'none',
     releaseUrl: GITHUB_RELEASES_URL,

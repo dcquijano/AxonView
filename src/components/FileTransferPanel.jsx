@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   UploadCloud,
   ArrowUpFromLine,
@@ -11,6 +11,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { formatBytes } from '../data/downloads';
+import { MAX_RECEIVE_BYTES } from '../lib/webFileTransfer';
 
 const STATUS_LABEL = {
   queued: 'Waiting',
@@ -116,9 +117,9 @@ function TransferRow({ t, isElectron, onCancel, onReveal }) {
             {t.status === 'done'
               ? t.direction === 'send'
                 ? 'Sent successfully'
-                : isElectron
-                ? 'Saved to your Downloads folder'
-                : 'Saved to your downloads'
+                : t.path
+                ? 'Saved to VeloxDesk Received'
+                : 'Download requested. Check your downloads.'
               : `${STATUS_LABEL[t.status]}${t.error ? `: ${t.error}` : ''}`}
           </span>
           {isElectron && t.status === 'done' && t.direction === 'receive' && t.path && (
@@ -150,14 +151,42 @@ export default function FileTransferPanel({
   onOpenFolder,
   onClear,
   isElectron,
+  isNativeMobile,
+  route,
   receiveEnabled = true,
 }) {
   const inputRef = useRef(null);
   const [dragging, setDragging] = useState(false);
-  const enabled = Boolean(activeTarget);
+  const [selectionError, setSelectionError] = useState('');
+  useEffect(() => {
+    setSelectionError('');
+  }, [activeTarget, targetLabel, route.sendLimit, route.internet]);
+  const enabled = Boolean(activeTarget && route.sendLimit);
+  const limitLabel = route.sendLimit === MAX_RECEIVE_BYTES ? '512 MiB' : '4 GiB';
+  const receivesOnDisk = isElectron && activeTarget && !route.internet;
+  const receiveHint = isNativeMobile
+    ? 'The mobile app can only send files.'
+    : !receiveEnabled
+    ? 'Receiving is turned off on this PC.'
+    : !activeTarget && isElectron
+    ? 'Receive up to 4 GiB per file on LAN or 512 MiB over the Internet.'
+    : receivesOnDisk
+    ? 'Receive up to 4 GiB per file in Downloads\\VeloxDesk Received.'
+    : 'Incoming files up to 512 MiB open as downloads.';
   const hasFinished = transfers.some(
     (t) => !['queued', 'pending', 'active'].includes(t.status)
   );
+
+  const sendSelection = (files) => {
+    if (!enabled || !files?.length) return;
+    const oversized = Array.from(files).find((file) => file.size > route.sendLimit);
+    if (oversized) {
+      setSelectionError(`${oversized.name} exceeds the ${limitLabel} limit. No files were sent.`);
+      return;
+    }
+    setSelectionError('');
+    onSendFiles(files);
+  };
 
   const openPicker = () => {
     if (!enabled) return;
@@ -168,8 +197,7 @@ export default function FileTransferPanel({
   const handleDrop = (e) => {
     e.preventDefault();
     setDragging(false);
-    if (!enabled) return;
-    onSendFiles(e.dataTransfer.files);
+    sendSelection(e.dataTransfer.files);
   };
 
   return (
@@ -181,9 +209,11 @@ export default function FileTransferPanel({
             File Transfer
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            {enabled
-              ? `Send files to ${targetLabel || 'the other device'} — they're encrypted with the session and never touch the cloud.`
-              : 'Connect to a PC (or have a viewer connect to this PC) to send files.'}
+            {!activeTarget
+              ? 'Connect to another device to send files.'
+              : enabled
+              ? `Send files to ${targetLabel || 'the other device'}.`
+              : `${targetLabel || 'The other device'} cannot receive files in this session.`}
           </p>
         </div>
 
@@ -235,24 +265,32 @@ export default function FileTransferPanel({
       >
         <UploadCloud className={`w-8 h-8 mx-auto ${dragging ? 'text-indigo-600' : 'text-slate-400'}`} />
         <p className="mt-2 text-sm font-semibold text-slate-800">
-          {dragging ? 'Drop to send' : 'Drag & drop files here'}
+          {!enabled ? 'Sending unavailable' : dragging ? 'Drop to send' : isNativeMobile ? 'Choose files' : 'Drag & drop files here'}
         </p>
-        <p className="text-xs text-slate-500 mt-0.5">
-          or{' '}
-          <span className={enabled ? 'text-indigo-600 font-semibold' : 'font-semibold'}>browse files</span>
-          {' · '}up to 4 GB each
-        </p>
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files && e.target.files.length > 0) onSendFiles(e.target.files);
-            e.target.value = '';
-          }}
-        />
+        {enabled && (
+          <p className="text-xs text-slate-500 mt-0.5">
+            {!isNativeMobile && <>or <span className="text-indigo-600 font-semibold">browse files</span> · </>}
+            {route.unknownViewer && !route.internet
+              ? 'Desktop up to 4 GiB · Browser up to 512 MiB'
+              : `Up to ${limitLabel} per file`}
+            {route.unknownViewer && ' · Mobile apps can only send files'}
+          </p>
+        )}
       </div>
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        disabled={!enabled}
+        className="hidden"
+        onChange={(e) => {
+          sendSelection(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      {enabled && selectionError && (
+        <p role="alert" className="text-xs text-rose-600 break-all">{selectionError}</p>
+      )}
 
       {transfers.length > 0 && (
         <div className="space-y-2">
@@ -285,14 +323,8 @@ export default function FileTransferPanel({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-        <span>
-          {isElectron
-            ? receiveEnabled
-              ? 'Received files are saved to Downloads\\VeloxDesk Received.'
-              : 'Receiving is turned off on this PC.'
-            : 'Files sent from the PC are saved to your browser downloads.'}
-        </span>
-        {isElectron && (
+        <span>{receiveHint}</span>
+        {receivesOnDisk && (
           <button
             type="button"
             onClick={onOpenFolder}

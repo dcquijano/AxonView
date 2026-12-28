@@ -1,6 +1,53 @@
-import React, { useState } from 'react';
-import { Menu, X, Download, Monitor } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Menu, X, Download, Monitor, Sun, Moon, SunMoon } from 'lucide-react';
 import { APP_VERSION, detectPlatform } from '../data/downloads';
+
+function ThemePicker() {
+  const [choice, setChoice] = useState(() =>
+    typeof document === 'undefined' ? 'system' : document.documentElement.dataset.themeChoice || 'system'
+  );
+  const Icon = choice === 'system' ? SunMoon : choice === 'dark' ? Moon : Sun;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.themeChoice = choice;
+    if (choice !== 'system') {
+      root.dataset.theme = choice;
+      return;
+    }
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const sync = () => { root.dataset.theme = media?.matches ? 'dark' : 'light'; };
+    sync();
+    media?.addEventListener('change', sync);
+    return () => media?.removeEventListener('change', sync);
+  }, [choice]);
+
+  const changeTheme = (event) => {
+    const next = event.target.value;
+    setChoice(next);
+    try {
+      localStorage.setItem('veloxdesk.theme', next);
+    } catch {
+      // The current session can still use the selection when storage is unavailable.
+    }
+  };
+
+  return (
+    <label className="relative inline-flex shrink-0 items-center text-slate-700" title="Color theme">
+      <Icon aria-hidden="true" className="pointer-events-none absolute left-2 w-4 h-4" />
+      <select
+        aria-label="Color theme"
+        value={choice}
+        onChange={changeTheme}
+        className="h-10 cursor-pointer rounded-lg border border-slate-200 bg-white pl-7 pr-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
+      >
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+  );
+}
 
 export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -14,7 +61,7 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white/90 backdrop-blur-md border-b border-slate-100">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-1 sm:gap-3">
         <a
           href="#"
           onClick={(e) => {
@@ -33,7 +80,7 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
           <span className="text-lg font-bold tracking-tight text-slate-900">
             Velox<span className="gradient-text-brand">Desk</span>
           </span>
-          <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200/80">
+          <span className="hidden min-[390px]:inline text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200/80">
             v{APP_VERSION}
           </span>
         </a>
@@ -66,7 +113,7 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
         </div>
 
         {activeView === 'overview' && (
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden xl:flex items-center gap-6 text-sm font-medium text-slate-600">
             {navLinks.map((link) => (
               <a
                 key={link.href}
@@ -79,25 +126,26 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
           </nav>
         )}
 
-        <div className="hidden md:flex items-center gap-3">
+        <div className="flex items-center gap-1 sm:gap-3">
+          <ThemePicker />
           <button
             type="button"
             onClick={() => onOpenDownload(detectPlatform())}
-            className="inline-flex items-center gap-2 text-sm font-semibold text-white bg-[#f43e63] hover:bg-[#e12d52] px-4 py-2 rounded-lg shadow-sm shadow-rose-200 transition-all cursor-pointer"
+            className="hidden md:inline-flex items-center gap-2 text-sm font-semibold text-white bg-[#f43e63] hover:bg-[#e12d52] px-4 py-2 rounded-lg shadow-sm shadow-rose-200 transition-all cursor-pointer"
           >
             <Download className="w-4 h-4" />
             Installer
           </button>
+          <button
+            type="button"
+            onClick={() => setMobileOpen(!mobileOpen)}
+            className="md:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+            aria-label="Toggle menu"
+            aria-expanded={mobileOpen}
+          >
+            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setMobileOpen(!mobileOpen)}
-          className="md:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
-          aria-label="Toggle menu"
-        >
-          {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        </button>
       </div>
 
       {mobileOpen && (

@@ -4,23 +4,18 @@ import { USE_CASES } from '../data/useCases';
 import { TAB_ICON_MAP } from './TabIcons';
 
 export default function UseCasesSection({ onLearnMore }) {
-  // Default to 'mobile-access' or 'remote-work' — let's default to 'mobile-access' so the exact showcase
-  // from screenshot 3 is immediately visible, or let users switch across all 6 tabs from screenshot 1!
   const [activeId, setActiveId] = useState('mobile-access');
   const activeCase = USE_CASES.find((item) => item.id === activeId) || USE_CASES[0];
 
   return (
     <section id="use-cases" className="py-16 sm:py-24 bg-white">
       <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        {/* Heading matching screenshot 2 */}
         <div className="text-center max-w-3xl mx-auto mb-12 sm:mb-14">
           <h2 className="text-3xl sm:text-4xl lg:text-[42px] font-semibold tracking-tight text-slate-900 leading-tight">
-            All Your Remote Access Needs,{' '}
-            <span className="gradient-text-brand">One Unified App</span>
+            Ways to use <span className="gradient-text-brand">VeloxDesk</span>
           </h2>
         </div>
 
-        {/* 6-Tab Navigation Bar matching screenshot 1 */}
         <div
           role="tablist"
           aria-label="Remote desktop use cases"
@@ -65,9 +60,7 @@ export default function UseCasesSection({ onLearnMore }) {
           })}
         </div>
 
-        {/* Feature Showcase Card matching screenshot 3 */}
         <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-          {/* Left column: Title, Subtitle, Bullets, Coral Learn More button */}
           <div className="lg:col-span-5 space-y-5">
             <h3 className="text-2xl sm:text-[32px] font-semibold text-slate-900 leading-[1.2] tracking-tight">
               {activeCase.title}
@@ -101,7 +94,6 @@ export default function UseCasesSection({ onLearnMore }) {
             </div>
           </div>
 
-          {/* Right column: Rounded photo with purple-to-blue gradient border */}
           <div className="lg:col-span-7">
             <div className="p-[3.5px] rounded-2xl gradient-border-card shadow-lg shadow-indigo-100/80">
               <div className="relative overflow-hidden rounded-[13px] bg-slate-100 aspect-[16/10]">

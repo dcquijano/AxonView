@@ -9,7 +9,18 @@ const {
 } = require('electron');
 const path = require('path');
 const os = require('os');
-const http = require('http');
+const https = require('node:https');
+const fs = require('node:fs');
+const {
+  hostIdentity,
+  readCertificate,
+  trustStore,
+  viewerSlot,
+  lanUrl,
+  isAllowedOrigin,
+  constantTimePinMatch,
+  createPinLimiter,
+} = require('./lanSecurity.cjs');
 const crypto = require('crypto');
 const { WebSocketServer, WebSocket } = require('ws');
 const { InputController } = require('./inputController.cjs');
@@ -29,10 +40,17 @@ const inputController = new InputController();
 
 // Host server state
 let httpServer = null;
+const slot = viewerSlot();
+const pinLimiter = createPinLimiter({ maxAttempts: 5, windowMs: 5 * 60 * 1000 });
+let internetSession = null;
+let identity;
+let trusted;
+let lanError = '';
+const DISK_LIMIT = 4 * 1024 ** 3;
 let wss = null;
 let hostPort = DEFAULT_PORT;
 let hostPin = generatePin();
-let allowRemoteControl = true;
+let allowRemoteControl = process.platform === 'win32';
 let allowFileTransfer = true;
 let requireApproval = true;
 let activeDisplayBounds = null;
@@ -113,6 +131,9 @@ function getLocalNetworkInfo() {
     version: app.getVersion(),
     isPackaged: app.isPackaged,
     serverRunning: Boolean(wss),
+    lanError,
+    fingerprint: identity?.leaf.fingerprint256,
+    trusted: trusted?.list() || [],
     addresses,
     primaryIp: addresses[0]?.address || '127.0.0.1',
   };
@@ -133,6 +154,7 @@ function sendJson(ws, data) {
 function clearPendingRequests(reason) {
   for (const [requestId, entry] of pendingRequests.entries()) {
     clearTimeout(entry.timer);
+    slot.release(entry.ws);
     if (reason) {
       sendJson(entry.ws, { type: 'auth-fail', reason });
       try {
@@ -149,29 +171,21 @@ function clearPendingRequests(reason) {
   }
 }
 
-function acceptViewerSocket(ws, remoteAddr, viewerName, markAuthenticated) {
-  if (activeViewerWs && activeViewerWs !== ws) {
-    hostFiles.abortAll('Another viewer connected');
-    sendJson(activeViewerWs, {
-      type: 'disconnected',
-      reason: 'Another viewer connected',
-    });
-    try {
-      activeViewerWs.close();
-    } catch {
-      // Ignore
-    }
-  }
+function acceptViewerSocket(ws, remoteAddr, viewerName, fileReceiveLimit, markAuthenticated) {
+  if (!slot.owns(ws) || ws.readyState !== WebSocket.OPEN) return;
+  activeDisplayBounds = null;
   markAuthenticated();
   activeViewerWs = ws;
   activeViewerInfo = {
     address: remoteAddr,
     name: viewerName,
+    fileReceiveLimit,
     connectedAt: Date.now(),
   };
   sendJson(ws, {
     type: 'auth-ok',
     hostName: os.hostname(),
+    fileReceiveLimit: DISK_LIMIT,
     allowRemoteControl,
     allowFileTransfer,
   });
@@ -182,8 +196,11 @@ function stopHostServer() {
   clearPendingRequests('Host server stopped');
   hostFiles.abortAll('The other device disconnected');
   if (activeViewerWs) {
+    slot.release(activeViewerWs);
+    activeDisplayBounds = null;
+    sendJson(activeViewerWs, { type: 'disconnected', reason: 'Host stopped sharing' });
     try {
-      activeViewerWs.close();
+      activeViewerWs.close(1000);
     } catch {
       // Ignore
     }
@@ -192,6 +209,7 @@ function stopHostServer() {
   }
   if (wss) {
     try {
+      for (const client of wss.clients) client.close(1000);
       wss.close();
     } catch {
       // Ignore
@@ -208,15 +226,18 @@ function stopHostServer() {
   }
 }
 
-function startHostServer(port = DEFAULT_PORT) {
+async function startHostServer(port = DEFAULT_PORT) {
   stopHostServer();
   hostPort = port;
-
-  return new Promise((resolve) => {
-    // Plain HTTP health check on the same port lets phones verify LAN reachability in a browser.
-    const serverHttp = http.createServer((req, res) => {
+  lanError = '';
+  let serverHttp;
+  try {
+    const dir = app.getPath('userData');
+    trusted ??= trustStore(dir);
+    identity = await hostIdentity(dir, os.hostname(), getLocalNetworkInfo().addresses.map(a => a.address));
+    const { cert, key, minVersion } = identity;
+    serverHttp = https.createServer({ cert, key, minVersion }, (req, res) => {
       const reqPath = (req.url || '/').split('?')[0];
-      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       if (reqPath === '/' || reqPath === '/health') {
         res.writeHead(200);
@@ -235,9 +256,26 @@ function startHostServer(port = DEFAULT_PORT) {
       res.end(JSON.stringify({ ok: false }));
     });
 
-    const server = new WebSocketServer({ server: serverHttp });
-
+  } catch (error) {
+    lanError = 'LAN unavailable. Check the TLS certificate and key. ' + error.message;
+    notifyRenderer('rd:host-state', getLocalNetworkInfo());
+    return { ok: false, error: lanError };
+  }
+  return new Promise((resolve) => {
+    const server = new WebSocketServer({
+      server: serverHttp,
+      maxPayload: 1024 * 1024,
+      verifyClient: (info, cb) => {
+        if (!isAllowedOrigin(info.origin)) {
+          cb(false, 403, 'Forbidden origin');
+          return;
+        }
+        cb(true);
+      },
+    });
+    server.on('error', () => {}); // The underlying HTTPS server also emits listen errors.
     serverHttp.on('error', (err) => {
+      lanError = err.message;
       if (httpServer === serverHttp) httpServer = null;
       if (wss === server) wss = null;
       notifyRenderer('rd:host-state', getLocalNetworkInfo());
@@ -255,6 +293,7 @@ function startHostServer(port = DEFAULT_PORT) {
       const remoteAddr = (req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '');
       let authenticated = false;
       let pendingRequestId = null;
+      ws.on('error', () => ws.terminate());
 
       ws.on('message', (raw) => {
         let msg;
@@ -264,18 +303,35 @@ function startHostServer(port = DEFAULT_PORT) {
           return;
         }
 
+        if (!msg || ws.readyState !== WebSocket.OPEN || wss !== server) return;
         if (msg.type === 'auth') {
-          if (pendingRequestId) return;
-          if (String(msg.pin || '').trim() !== hostPin) {
+          if (authenticated || pendingRequestId) return;
+          const lockoutSec = pinLimiter.remainingLockoutSec(remoteAddr);
+          if (lockoutSec > 0) {
+            sendJson(ws, {
+              type: 'auth-fail',
+              reason: `Too many failed PIN attempts. Try again in ${lockoutSec}s.`,
+            });
+            ws.close();
+            return;
+          }
+          if (!constantTimePinMatch(msg.pin, hostPin)) {
+            pinLimiter.recordFailure(remoteAddr);
             sendJson(ws, { type: 'auth-fail', reason: 'Invalid session PIN' });
             ws.close();
             return;
           }
+          pinLimiter.clear(remoteAddr);
 
+          if (!slot.reserve(ws)) {
+            sendJson(ws, { type: 'auth-fail', reason: 'Host is busy with another viewer or request.' });
+            ws.close(1000);
+            return;
+          }
           const viewerName = String(msg.viewerName || 'Remote Device').slice(0, 64);
 
           if (!requireApproval) {
-            acceptViewerSocket(ws, remoteAddr, viewerName, () => {
+            acceptViewerSocket(ws, remoteAddr, viewerName, msg.fileReceiveLimit, () => {
               authenticated = true;
             });
             return;
@@ -289,6 +345,7 @@ function startHostServer(port = DEFAULT_PORT) {
             const entry = pendingRequests.get(requestId);
             if (!entry) return;
             pendingRequests.delete(requestId);
+            slot.release(ws);
             pendingRequestId = null;
             sendJson(ws, { type: 'auth-fail', reason: 'Connection request timed out (no response from host).' });
             try {
@@ -310,7 +367,7 @@ function startHostServer(port = DEFAULT_PORT) {
             expiresAt,
             accept: () => {
               pendingRequestId = null;
-              acceptViewerSocket(ws, remoteAddr, viewerName, () => {
+              acceptViewerSocket(ws, remoteAddr, viewerName, msg.fileReceiveLimit, () => {
                 authenticated = true;
               });
             },
@@ -338,7 +395,7 @@ function startHostServer(port = DEFAULT_PORT) {
           return;
         }
 
-        if (!authenticated) return;
+        if (!authenticated || activeViewerWs !== ws || !slot.owns(ws)) return;
 
         if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
           if (ws === activeViewerWs) hostFiles.handleMessage(msg);
@@ -361,14 +418,15 @@ function startHostServer(port = DEFAULT_PORT) {
           return;
         }
 
-        if (msg.type === 'answer' || msg.type === 'ice-candidate') {
+        if (msg.type === 'answer' || msg.type === 'ice-candidate' || msg.type === 'clipboard') {
           notifyRenderer('rd:host-signal', msg);
-        } else if (msg.type === 'input' && allowRemoteControl) {
+        } else if (msg.type === 'input' && allowRemoteControl && activeDisplayBounds) {
           inputController.handleEvent(msg.event, activeDisplayBounds);
         }
       });
 
       ws.on('close', () => {
+        slot.release(ws);
         if (pendingRequestId) {
           const entry = pendingRequests.get(pendingRequestId);
           if (entry) {
@@ -385,6 +443,7 @@ function startHostServer(port = DEFAULT_PORT) {
           hostFiles.abortAll('The other device disconnected');
           activeViewerWs = null;
           activeViewerInfo = null;
+          activeDisplayBounds = null;
           notifyRenderer('rd:host-viewer-left', { address: remoteAddr });
         }
       });
@@ -404,19 +463,28 @@ function disconnectViewerClient() {
   }
 }
 
-function connectToRemoteHost({ host, port, pin, viewerName }) {
+function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
   disconnectViewerClient();
 
   const targetHost = String(host || '').trim();
-  const targetPort = Number(port) || DEFAULT_PORT;
+  const targetPort = port ?? DEFAULT_PORT;
   if (!targetHost) {
     return Promise.resolve({ ok: false, error: 'Please enter a valid IP address or hostname.' });
   }
 
   return new Promise((resolve) => {
     let settled = false;
-    const url = `ws://${targetHost}:${targetPort}`;
-    const ws = new WebSocket(url);
+    let ws;
+    let authenticated = false;
+    let networkError = false;
+    try {
+      const url = lanUrl(targetHost, targetPort);
+      const options = trusted.options(url, identity?.leaf.toString());
+      ws = new WebSocket(url, { ...options, maxPayload: 1024 * 1024 });
+    } catch (err) {
+      resolve({ ok: false, error: err.message });
+      return;
+    }
     viewerClientWs = ws;
 
     let timeout = setTimeout(() => {
@@ -435,10 +503,12 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
     }, 6000);
 
     ws.on('open', () => {
+      if (ws !== viewerClientWs || settled) return;
       sendJson(ws, {
         type: 'auth',
         pin: String(pin || '').trim(),
         viewerName: viewerName || os.hostname(),
+        fileReceiveLimit: DISK_LIMIT,
       });
     });
 
@@ -450,7 +520,8 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
         return;
       }
 
-      if (msg.type === 'auth-pending') {
+      if (!msg || ws !== viewerClientWs || (settled && !authenticated)) return;
+      if (!settled && msg.type === 'auth-pending') {
         clearTimeout(timeout);
         const waitMs = ((Number(msg.timeoutSec) || 45) + 5) * 1000;
         timeout = setTimeout(() => {
@@ -468,7 +539,7 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
           }
         }, waitMs);
         notifyRenderer('rd:viewer-status', {
-          state: 'pending',
+          state: 'pending', attemptId,
           hostName: msg.hostName || targetHost,
         });
         return;
@@ -478,8 +549,10 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
         clearTimeout(timeout);
         if (!settled) {
           settled = true;
+          authenticated = true;
           resolve({
             ok: true,
+            fileReceiveLimit: msg.fileReceiveLimit,
             hostName: msg.hostName,
             allowRemoteControl: Boolean(msg.allowRemoteControl),
           });
@@ -496,7 +569,8 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
         return;
       }
 
-      if (settled && typeof msg.type === 'string' && msg.type.startsWith('file-')) {
+      if (!authenticated) return;
+      if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
         if (ws === viewerClientWs) viewerFiles.handleMessage(msg);
         return;
       }
@@ -518,30 +592,31 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
       }
 
       if (
+        msg.type === 'clipboard' ||
         msg.type === 'offer' ||
         msg.type === 'ice-candidate' ||
         msg.type === 'host-control-state' ||
         msg.type === 'disconnected'
       ) {
-        notifyRenderer('rd:viewer-signal', msg);
+        notifyRenderer('rd:viewer-signal', { ...msg, attemptId });
       }
     });
 
     ws.on('error', (err) => {
+      networkError = true;
       clearTimeout(timeout);
       if (!settled) {
         settled = true;
         resolve({
           ok: false,
-          error: err.message || `Could not reach ${targetHost}:${targetPort}`,
+          error: /CERT|SELF_SIGNED|ISSUER|VERIFY/.test(err.code || '')
+            ? 'Could not verify this host. Check the LAN address and pair its certificate, or use Internet ID.'
+            : err.message || `Could not reach ${targetHost}:${targetPort}`,
         });
-      }
-      if (viewerClientWs === ws) {
-        viewerClientWs = null;
       }
     });
 
-    ws.on('close', () => {
+    ws.on('close', (code) => {
       clearTimeout(timeout);
       if (!settled) {
         settled = true;
@@ -550,13 +625,63 @@ function connectToRemoteHost({ host, port, pin, viewerName }) {
       if (viewerClientWs === ws) {
         viewerFiles.abortAll('The other device disconnected');
         viewerClientWs = null;
-        notifyRenderer('rd:viewer-closed', {});
+        if (authenticated) notifyRenderer('rd:viewer-closed', { attemptId, unexpected: networkError || code === 1006 });
       }
     });
   });
 }
 
+function releaseInternet(id) {
+  if (id && internetSession === id) {
+    slot.release(id);
+    internetSession = null;
+    activeDisplayBounds = null;
+  }
+}
+
 function registerIpcHandlers() {
+  ipcMain.handle('rd:reserve-internet', (_event, id) => {
+    if (typeof id !== 'string' || !slot.reserve(id)) return false;
+    internetSession = id;
+    activeDisplayBounds = null;
+    return true;
+  });
+  ipcMain.on('rd:release-internet', (_event, id) => releaseInternet(id));
+  ipcMain.handle('rd:export-cert', async () => {
+    if (!identity) return { error: 'LAN certificate unavailable.' };
+    const choice = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save this PC’s public LAN certificate',
+      defaultPath: 'VeloxDesk-' + os.hostname() + '.crt',
+      filters: [{ name: 'Public certificate', extensions: ['crt'] }],
+    });
+    if (choice.canceled) return {};
+    await fs.promises.writeFile(choice.filePath, identity.leaf.toString(), { flag: 'wx' });
+    return { message: 'Certificate exported. Transfer it to the viewing PC using a trusted channel.' };
+  });
+  ipcMain.handle('rd:pair-host', async (_event, host, port) => {
+    const url = lanUrl(host, port);
+    const choice = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose the host PC’s public certificate', properties: ['openFile'],
+      filters: [{ name: 'Public certificate', extensions: ['crt', 'cer', 'pem'] }],
+    });
+    if (choice.canceled) return {};
+    const file = choice.filePaths[0];
+    if ((await fs.promises.stat(file)).size > 65536) throw new Error('Certificate file is too large.');
+    const leaf = readCertificate(await fs.promises.readFile(file), new URL(url).hostname);
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question', title: 'Verify the host PC', defaultId: 0, cancelId: 0,
+      buttons: ['Cancel', 'Fingerprints match'],
+      message: 'Trust ' + new URL(url).host + ' on this device?',
+      detail: 'Compare the entire SHA-256 fingerprint with the one displayed on the host PC. Pair only if they match.\n\n' + leaf.fingerprint256,
+    });
+    if (response !== 1) return {};
+    trusted.add(host, port, leaf.toString());
+    return { message: 'Paired. Enter the session PIN to connect.', info: getLocalNetworkInfo() };
+  });
+  ipcMain.handle('rd:forget-host', (_event, url) => {
+    trusted.remove(url);
+    return { info: getLocalNetworkInfo() };
+  });
   ipcMain.handle('rd:get-info', () => ({
     ...getLocalNetworkInfo(),
     viewer: activeViewerInfo,
@@ -574,7 +699,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('rd:set-control', (_e, enabled) => {
-    allowRemoteControl = Boolean(enabled);
+    allowRemoteControl = process.platform === 'win32' && Boolean(enabled);
     if (activeViewerWs) {
       sendJson(activeViewerWs, {
         type: 'host-control-state',
@@ -598,10 +723,12 @@ function registerIpcHandlers() {
     if (activeViewerWs) {
       sendJson(activeViewerWs, { type: 'disconnected', reason: 'Host ended the session' });
       try {
-        activeViewerWs.close();
+        activeViewerWs.close(1000);
       } catch {
         // Ignore
       }
+      slot.release(activeViewerWs);
+      activeDisplayBounds = null;
       activeViewerWs = null;
       activeViewerInfo = null;
     }
@@ -665,7 +792,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.on('rd:inject-input', (_e, evt) => {
-    if (allowRemoteControl && (activeViewerWs || evt?.__internetAuthorized)) {
+    if (allowRemoteControl && activeDisplayBounds && (activeViewerWs || (internetSession && evt?.__internetAuthorized))) {
       inputController.handleEvent(evt, activeDisplayBounds);
     }
   });
@@ -688,6 +815,7 @@ function registerIpcHandlers() {
       entry.accept();
       return { ok: true, accepted: true };
     }
+    slot.release(entry.ws);
     sendJson(entry.ws, { type: 'auth-fail', reason: 'Connection was declined by the host.' });
     try {
       entry.ws.close();
@@ -736,13 +864,15 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('rd:file-pick-send', async (_e, channel) => {
+    const socket = channel === 'host' ? activeViewerWs : viewerClientWs;
     const endpoint = fileEndpointFor(channel);
-    if (!endpoint) return { ok: false, count: 0 };
+    if (!socket || !endpoint) return { ok: false, count: 0 };
     const result = await dialog.showOpenDialog(mainWindow, {
       title: 'Choose files to send',
       properties: ['openFile', 'multiSelections'],
     });
     if (result.canceled || result.filePaths.length === 0) return { ok: true, count: 0 };
+    if (socket !== (channel === 'host' ? activeViewerWs : viewerClientWs)) return { ok: false, count: 0 };
     return { ok: true, count: endpoint.sendFiles(result.filePaths) };
   });
 
@@ -796,7 +926,7 @@ function createWindow() {
     height: 860,
     minWidth: 980,
     minHeight: 680,
-    title: 'VeloxDesk — Fast, Secure & High-Performance Remote Desktop',
+    title: 'VeloxDesk — Remote desktop and screen sharing',
     backgroundColor: '#ffffff',
     autoHideMenuBar: true,
     icon: path.join(__dirname, '../build/icon.png'),
@@ -808,6 +938,25 @@ function createWindow() {
     },
   });
 
+  const clearSessions = () => {
+    releaseInternet(internetSession);
+    clearPendingRequests('Host closed');
+    if (activeViewerWs) {
+      hostFiles.abortAll('Host closed');
+      slot.release(activeViewerWs);
+      sendJson(activeViewerWs, { type: 'disconnected', reason: 'Host closed' });
+      activeViewerWs.close(1000);
+      activeViewerWs = null;
+      activeViewerInfo = null;
+      activeDisplayBounds = null;
+    }
+    disconnectViewerClient();
+  };
+  mainWindow.webContents.on('render-process-gone', clearSessions);
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) clearSessions();
+  });
+  mainWindow.on('closed', clearSessions);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https:') || url.startsWith('http:')) {
       shell.openExternal(url);

@@ -6,7 +6,22 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <meta name="author" content="Darius Q. Cumpio" />
-    <title>VeloxDesk — Fast, Secure & High-Performance Remote Desktop</title>
+    <title>VeloxDesk — Remote desktop and screen sharing</title>
+    <script>
+      // Set the color scheme before the first paint, including on slow starts.
+      (() => {
+        let choice;
+        try { choice = localStorage.getItem('veloxdesk.theme'); } catch {}
+        const root = document.documentElement;
+        root.dataset.themeChoice = choice === 'light' || choice === 'dark' ? choice : 'system';
+        root.dataset.theme = root.dataset.themeChoice === 'system'
+          ? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : choice;
+      })();
+    </script>
+    <style>
+      html[data-theme="dark"] { color-scheme: dark; background-color: #0b1120; }
+    </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

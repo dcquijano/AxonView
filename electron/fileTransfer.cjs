@@ -197,7 +197,7 @@ class FileTransferEndpoint {
     try {
       const stat = await fs.promises.stat(t.filePath);
       if (!stat.isFile()) throw new Error('Only files can be sent (not folders)');
-      if (stat.size > MAX_FILE_SIZE) throw new Error('File is larger than the 4 GB limit');
+      if (stat.size > MAX_FILE_SIZE) throw new Error('File is larger than the 4 GiB limit');
       if (t.finished) return;
       t.size = stat.size;
       t.handle = await fs.promises.open(t.filePath, 'r');
@@ -286,7 +286,7 @@ class FileTransferEndpoint {
 
     const size = Number(msg.size);
     if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE_SIZE) {
-      reject('Invalid or too large file (limit is 4 GB)');
+      reject('Invalid or too large file (limit is 4 GiB)');
       return;
     }
     if (!this.isReceiveAllowed()) {
@@ -335,13 +335,23 @@ class FileTransferEndpoint {
         const buf = Buffer.from(msg.data, 'base64');
         if (buf.length === 0 || buf.length > MAX_CHUNK_BYTES) throw new Error('Invalid chunk size');
         if (t.transferred + buf.length > t.size) throw new Error('Received more data than announced');
-        await t.handle.write(buf, 0, buf.length, t.transferred);
+        // A successful write may still be short. Acknowledge only a full chunk.
+        let offset = 0;
+        while (offset < buf.length) {
+          const { bytesWritten } = await t.handle.write(
+            buf, offset, buf.length - offset, t.transferred + offset
+          );
+          if (t.finished) return;
+          if (bytesWritten === 0) throw new Error('Could not finish writing the file');
+          offset += bytesWritten;
+        }
         t.transferred += buf.length;
         t.nextIndex += 1;
         t.status = 'active';
         this._send({ type: 'file-ack', id: t.id, index: msg.index, received: t.transferred });
         this._publish(t);
       } catch (err) {
+        if (t.finished) return;
         this._send({ type: 'file-done', id: t.id, ok: false, error: friendlyError(err) });
         this._finish(t, 'error', friendlyError(err));
       }

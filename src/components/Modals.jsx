@@ -108,7 +108,7 @@ export function DownloadModal({ platform, onClose }) {
   const meta = PLATFORMS[selectedPlatform] || PLATFORMS.Windows;
   const entry = manifest?.platforms?.[selectedPlatform];
   const available = Boolean(entry?.available);
-  const version = entry?.version || manifest?.version || '1.0.0';
+  const version = available && entry.version;
 
   const copyCommand = () => {
     navigator.clipboard?.writeText(meta.buildCommand);
@@ -159,7 +159,7 @@ export function DownloadModal({ platform, onClose }) {
                   <PlatformLogo platform={os} className="w-3.5 h-3.5 text-slate-900 shrink-0" />
                   {os}
                   <span
-                    title={isReady ? 'Ready to download' : 'Not built yet'}
+                    title={isReady ? 'Ready to download' : loading ? 'Checking availability' : 'Installer unavailable'}
                     className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${isReady ? 'bg-emerald-500' : 'bg-slate-300'}`}
                   />
                 </button>
@@ -174,7 +174,7 @@ export function DownloadModal({ platform, onClose }) {
             <div className="flex-1 min-w-0 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-sm font-semibold text-slate-900">
-                v{version} · {meta.fileType}
+                {version && `v${version} · `}{meta.fileType}
               </div>
               {available ? (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
@@ -182,7 +182,7 @@ export function DownloadModal({ platform, onClose }) {
                 </span>
               ) : (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600">
-                  Not built yet
+                  {loading ? 'Checking…' : 'Unavailable'}
                 </span>
               )}
             </div>
@@ -190,7 +190,7 @@ export function DownloadModal({ platform, onClose }) {
             <div className="text-xs text-slate-600">{meta.role}</div>
             {available && (
               <div className="text-xs text-slate-600">
-                File: <span className="font-mono">{entry.fileName}</span> · {formatBytes(entry.size)}
+                <span className="font-mono break-all">{entry.fileName}</span> · {formatBytes(entry.size)}
               </div>
             )}
             </div>
@@ -200,12 +200,8 @@ export function DownloadModal({ platform, onClose }) {
             <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3.5 text-xs text-indigo-900 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-semibold">No published GitHub Release found yet.</p>
-                <p>
-                  Run <strong>Build Installers</strong> in GitHub Actions (or push tag{' '}
-                  <span className="font-mono">v1.0.0</span>) to automatically build and publish
-                  Windows, macOS, Android, and iOS downloads here on Vercel.
-                </p>
+                <p className="font-semibold">No stable release found.</p>
+                <p>Check GitHub Releases for updates or use the build instructions below.</p>
               </div>
             </div>
           )}
@@ -247,7 +243,7 @@ export function DownloadModal({ platform, onClose }) {
                 className="w-full inline-flex items-center justify-center gap-2 bg-slate-200 text-slate-500 font-semibold py-3 rounded-lg cursor-not-allowed"
               >
                 <Download className="w-4 h-4" />
-                {loading ? 'Checking installers...' : `${selectedPlatform} installer not built yet`}
+                {loading ? 'Checking installers...' : `${selectedPlatform} installer unavailable`}
               </button>
 
               {!loading && (
@@ -295,7 +291,7 @@ export function DownloadModal({ platform, onClose }) {
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Once the file exists in <span className="font-mono">release/</span>, this page detects it automatically.
+                    Run this command in the VeloxDesk project folder after installing the build tools.
                   </p>
                 </div>
               )}
@@ -305,7 +301,7 @@ export function DownloadModal({ platform, onClose }) {
           <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-indigo-500" />
-              2048-bit RSA + AES session encryption
+              Share your PIN only with someone you trust.
             </span>
             <button
               type="button"

@@ -7,14 +7,13 @@ export default function ComparisonSection() {
       <div className="max-w-5xl mx-auto px-4 sm:px-6">
         <div className="text-center max-w-2xl mx-auto mb-10 sm:mb-12">
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-            Built for Speed, Security &amp; Every Workflow
+            What each device can do
           </h2>
           <p className="mt-3 text-sm sm:text-base text-slate-600">
-            Everything you need for fast, encrypted remote access across desktop and mobile platforms.
+            Check which devices can share a screen, allow control or receive files.
           </p>
         </div>
 
-        {/* Clean 2-column specification table matching screenshot 4 */}
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
           <table className="w-full border-collapse text-left">
             <tbody>

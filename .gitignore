@@ -21,6 +21,11 @@ android/capacitor-cordova-android-plugins/
 *.aab
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.keystore.b64
+*.jks.b64
+keystore.properties
 
 # iOS (generated / machine specific)
 ios/App/Pods/
