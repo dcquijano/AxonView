@@ -2,6 +2,11 @@ name: Build Installers
 
 on:
   workflow_dispatch:
+    inputs:
+      target_tag:
+        description: 'Optional existing release tag to rebuild & attach macOS DMG (e.g. v1.3.2)'
+        required: false
+        type: string
   push:
     tags:
       - 'v*'
@@ -11,6 +16,7 @@ permissions:
 
 jobs:
   verify:
+    if: ${{ !inputs.target_tag }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +33,7 @@ jobs:
       - run: npm test
 
   build-windows:
+    if: ${{ !inputs.target_tag }}
     needs: verify
     runs-on: windows-latest
     steps:
@@ -49,11 +56,14 @@ jobs:
             release/latest.yml
 
   build-macos:
+    if: always() && (needs.verify.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.target_tag != ''))
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -69,6 +79,7 @@ jobs:
           path: release/*.dmg
 
   build-android:
+    if: ${{ !inputs.target_tag }}
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -128,6 +139,7 @@ jobs:
           if-no-files-found: error
 
   build-ios:
+    if: ${{ !inputs.target_tag }}
     needs: verify
     runs-on: macos-latest
     timeout-minutes: 45
@@ -168,7 +180,7 @@ jobs:
   release:
     permissions:
       contents: write
-    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-windows.result == 'success' || needs.build-android.result == 'success')
+    if: always() && !inputs.target_tag && startsWith(github.ref, 'refs/tags/v') && (needs.build-windows.result == 'success' || needs.build-android.result == 'success')
     needs: [build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
@@ -191,7 +203,7 @@ jobs:
   release-apple:
     permissions:
       contents: write
-    if: always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-macos.result == 'success' || needs.build-ios.result == 'success')
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.target_tag != '')) && (needs.build-macos.result == 'success' || needs.build-ios.result == 'success')
     needs: [build-macos, build-ios, release]
     runs-on: ubuntu-latest
     steps:
@@ -207,4 +219,5 @@ jobs:
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.target_tag || github.ref_name }}
           files: artifacts/*
