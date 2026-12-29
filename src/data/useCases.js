@@ -98,7 +98,7 @@ export const USE_CASES = [
     description:
       'Use your phone to click, type and send files to a Windows PC. You can also view a Mac screen.',
     steps: [
-      { view: 'control', title: 'Enable control on Windows', body: 'Select a full display and turn on Remote mouse and keyboard. Individual windows and Macs are view only.' },
+      { view: 'control', title: 'Enable control on Windows', body: 'Select a full display and turn on Full control (Remote mouse and keyboard in earlier versions). Individual windows and Macs are view only.' },
       { view: 'phone', title: 'Connect on your phone', body: 'Enter the host’s Internet ID and PIN. Tap Connect and wait for the host to approve.' },
       { view: 'keyboard', title: 'Click and type', body: 'Tap the display to click. Choose Keys, type “Weekly report” in the text field and tap Send.' },
     ],

@@ -382,6 +382,7 @@ function stopHostServer() {
   hostFiles.abortAll('The other device disconnected');
   if (activeViewerWs) {
     slot.release(activeViewerWs);
+    inputController.releaseAll();
     activeDisplayBounds = null;
     sendJson(activeViewerWs, { type: 'disconnected', reason: 'Host stopped sharing' });
     try {
@@ -820,6 +821,7 @@ function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
 function releaseInternet(id) {
   if (id && internetSession === id) {
     slot.release(id);
+    inputController.releaseAll();
     internetSession = null;
     activeDisplayBounds = null;
   }
@@ -952,16 +954,15 @@ function registerIpcHandlers() {
         const isScreen = source.id.startsWith('screen:');
         let bounds = null;
         if (isScreen) {
-          const matched =
-            displays.find((d) => String(d.id) === String(source.display_id)) ||
-            screen.getPrimaryDisplay();
-          const scale = matched.scaleFactor || 1;
-          bounds = {
-            x: Math.round(matched.bounds.x * scale),
-            y: Math.round(matched.bounds.y * scale),
-            width: Math.round(matched.bounds.width * scale),
-            height: Math.round(matched.bounds.height * scale),
-          };
+          // Windows cursor injection uses physical coordinates. Scaling the
+          // global origin by this monitor's DPI misplaces mixed-DPI displays.
+          const matched = displays.find(d => String(d.id) === String(source.display_id)) ||
+            (displays.length === 1 ? displays[0] : null);
+          if (matched) {
+            bounds = process.platform === 'win32'
+              ? screen.dipToScreenRect(null, matched.bounds)
+              : matched.bounds;
+          }
         }
         return {
           id: source.id,
@@ -974,6 +975,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.on('rd:set-active-bounds', (_e, bounds) => {
+    if (activeDisplayBounds) inputController.releaseAll();
     activeDisplayBounds = bounds || null;
   });
 

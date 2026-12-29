@@ -259,22 +259,13 @@ class InputController {
 
   handleEvent(evt, bounds) {
     if (!evt || typeof evt !== 'object') return;
-    const displayBounds = bounds || { x: 0, y: 0, width: 1920, height: 1080 };
-
-    if (evt.kind === 'mousemove') {
-      const nx = Math.min(1, Math.max(0, Number(evt.nx) || 0));
-      const ny = Math.min(1, Math.max(0, Number(evt.ny) || 0));
-      const absX = Math.round(displayBounds.x + nx * displayBounds.width);
-      const absY = Math.round(displayBounds.y + ny * displayBounds.height);
-      this.sendLine(`M ${absX} ${absY}`);
-    } else if (evt.kind === 'mousedown') {
-      if (typeof evt.nx === 'number' && typeof evt.ny === 'number') {
-        const nx = Math.min(1, Math.max(0, evt.nx));
-        const ny = Math.min(1, Math.max(0, evt.ny));
-        const absX = Math.round(displayBounds.x + nx * displayBounds.width);
-        const absY = Math.round(displayBounds.y + ny * displayBounds.height);
-        this.sendLine(`M ${absX} ${absY}`);
-      }
+    if (evt.kind === 'mousemove' || evt.kind === 'mousedown') {
+      if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isInteger) ||
+          bounds.width < 1 || bounds.height < 1 || !Number.isFinite(evt.nx) || !Number.isFinite(evt.ny)) return;
+      // A point at 100% belongs to the last pixel, never the adjacent monitor.
+      const pixel = (value, size) => Math.min(size - 1, Math.floor(Math.max(0, value) * size));
+      this.sendLine(`M ${bounds.x + pixel(evt.nx, bounds.width)} ${bounds.y + pixel(evt.ny, bounds.height)}`);
+      if (evt.kind === 'mousemove') return;
       const btn = [0, 1, 2].includes(evt.button) ? evt.button : 0;
       this.pressedButtons.add(btn);
       this.sendLine(`D ${btn}`);

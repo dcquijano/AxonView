@@ -13,6 +13,7 @@ import {
   DeviceStrip, EmptyDisplay, IconButton, PermissionSwitch, UpdateNotice, WorkspaceHeader,
 } from './WorkspaceControls';
 import { openSelectedSource, stopStream } from '../lib/shareSource';
+import { bindRemotePointer } from '../lib/remotePointer';
 import { useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
 import SetupGuide from './SetupGuide';
 import LanPairing from './LanPairing';
@@ -71,42 +72,6 @@ function playNotificationChime() {
   }
 }
 
-function getNormalizedVideoCoords(clientX, clientY, videoEl) {
-  if (!videoEl) return null;
-  const rect = videoEl.getBoundingClientRect();
-  const vw = videoEl.videoWidth || rect.width;
-  const vh = videoEl.videoHeight || rect.height;
-  if (!vw || !vh || !rect.width || !rect.height) return null;
-
-  const elementRatio = rect.width / rect.height;
-  const videoRatio = vw / vh;
-
-  let drawWidth = rect.width;
-  let drawHeight = rect.height;
-  let offsetX = 0;
-  let offsetY = 0;
-
-  if (elementRatio > videoRatio) {
-    drawWidth = rect.height * videoRatio;
-    offsetX = (rect.width - drawWidth) / 2;
-  } else {
-    drawHeight = rect.width / videoRatio;
-    offsetY = (rect.height - drawHeight) / 2;
-  }
-
-  const localX = clientX - rect.left - offsetX;
-  const localY = clientY - rect.top - offsetY;
-
-  if (localX < 0 || localY < 0 || localX > drawWidth || localY > drawHeight) {
-    return null;
-  }
-
-  return {
-    nx: Math.min(1, Math.max(0, localX / drawWidth)),
-    ny: Math.min(1, Math.max(0, localY / drawHeight)),
-  };
-}
-
 export default function RemoteDesktopWorkspace() {
   const api = typeof window !== 'undefined' ? window.veloxDesktop : null;
   const isElectron = Boolean(api?.isElectron);
@@ -134,7 +99,7 @@ export default function RemoteDesktopWorkspace() {
   const [remoteHostName, setRemoteHostName] = useState('');
   const [remoteAllowsControl, setRemoteAllowsControl] = useState(true);
   const [controlActive, setControlActive] = useState(true);
-  const [touchButton, setTouchButton] = useState(0); // 0=left, 1=middle, 2=right
+  const [touchButton, setTouchButton] = useState(0); // 0=left, 1=middle, 2=right, 'double'=double-click
   const [stickyMods, setStickyMods] = useState({ ctrl: false, alt: false, shift: false, win: false });
   const [showFnKeys, setShowFnKeys] = useState(false);
   const [showVirtualKeyboard, setShowVirtualKeyboard] = useState(isNativeMobile);
@@ -258,10 +223,8 @@ export default function RemoteDesktopWorkspace() {
   }, [turnConfig]);
   const remoteVideoRef = useRef(null);
   const viewportBoxRef = useRef(null);
-  const lastMoveSentRef = useRef(0);
-  const lastTouchScrollRef = useRef(null);
-  const lastPointerCoordsRef = useRef(null);
-  const touchActiveButtonRef = useRef(null);
+  const touchMode = useRef(0);
+  useEffect(() => { touchMode.current = touchButton; }, [touchButton]);
 
   useEffect(() => {
     sourcesRef.current = sources;
@@ -274,6 +237,14 @@ export default function RemoteDesktopWorkspace() {
   useEffect(() => {
     hostInfoRef.current = hostInfo;
   }, [hostInfo]);
+
+  // Changes from the Windows tray and the workspace must reach phone viewers alike.
+  useEffect(() => {
+    const conn = internetHostConnRef.current;
+    if (conn?.open && internetHostViewer) {
+      conn.send({ type: 'host-control-state', allowRemoteControl: Boolean(hostInfo?.allowRemoteControl) });
+    }
+  }, [hostInfo?.allowRemoteControl, internetHostViewer]);
 
   const applyFileEvent = useCallback((evt) => {
     setFileTransfers((prev) => {
@@ -633,7 +604,7 @@ export default function RemoteDesktopWorkspace() {
       };
       const metadata = {
         type: 'source-meta', kind: source.kind, name: source.name,
-        allowRemoteControl: Boolean(source.kind === 'screen' && hostInfoRef.current?.allowRemoteControl),
+        allowRemoteControl: Boolean(source.kind === 'screen' && source.bounds && hostInfoRef.current?.allowRemoteControl),
       };
       const announce = () => {
         if (internet && conn.open) conn.send(metadata);
@@ -1351,93 +1322,20 @@ export default function RemoteDesktopWorkspace() {
     }
   };
 
-  const handleVideoMouseMove = (e) => {
-    const now = performance.now();
-    if (now - lastMoveSentRef.current < 16) return;
-    const coords = getNormalizedVideoCoords(e.clientX, e.clientY, remoteVideoRef.current);
-    if (!coords) return;
-    lastMoveSentRef.current = now;
-    sendControlEvent({ kind: 'mousemove', nx: coords.nx, ny: coords.ny });
-  };
-
-  const handleVideoMouseDown = (e) => {
-    viewportBoxRef.current?.focus();
-    const coords = getNormalizedVideoCoords(e.clientX, e.clientY, remoteVideoRef.current);
-    if (!coords) return;
-    sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: e.button });
-  };
-
-  const handleVideoMouseUp = (e) => {
-    sendControlEvent({ kind: 'mouseup', button: e.button });
-  };
-
-  const handleVideoWheel = (e) => {
-    sendControlEvent({ kind: 'wheel', deltaY: e.deltaY, deltaX: e.deltaX || 0 });
-  };
-
-  // Touch-to-mouse handlers (1-finger move/click/drag, 2-finger scroll) for phones & tablets
-  const handleVideoTouchStart = (e) => {
-    if (e.touches.length === 2) {
-      // Cancel any in-progress tap/drag when starting a 2-finger scroll.
-      if (touchActiveButtonRef.current !== null) {
-        sendControlEvent({ kind: 'mouseup', button: touchActiveButtonRef.current });
-        touchActiveButtonRef.current = null;
-      }
-      lastTouchScrollRef.current = {
-        x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
-        y: (e.touches[0].clientY + e.touches[1].clientY) / 2,
-      };
-      return;
-    }
-    if (e.touches.length !== 1) return;
-    const touch = e.touches[0];
-    const coords = getNormalizedVideoCoords(touch.clientX, touch.clientY, remoteVideoRef.current);
-    if (!coords) return;
-    lastPointerCoordsRef.current = coords;
-    const btn = touchButton;
-    touchActiveButtonRef.current = btn;
-    sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: btn });
-  };
-
-  const handleVideoTouchMove = (e) => {
-    if (e.touches.length === 2 && lastTouchScrollRef.current) {
-      const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-      const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-      const dx = lastTouchScrollRef.current.x - cx;
-      const dy = lastTouchScrollRef.current.y - cy;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-        lastTouchScrollRef.current = { x: cx, y: cy };
-        sendControlEvent({ kind: 'wheel', deltaY: dy * 3, deltaX: dx * 3 });
-      }
-      return;
-    }
-    if (e.touches.length !== 1) return;
-    const now = performance.now();
-    if (now - lastMoveSentRef.current < 16) return;
-    const touch = e.touches[0];
-    const coords = getNormalizedVideoCoords(touch.clientX, touch.clientY, remoteVideoRef.current);
-    if (!coords) return;
-    lastPointerCoordsRef.current = coords;
-    lastMoveSentRef.current = now;
-    sendControlEvent({ kind: 'mousemove', nx: coords.nx, ny: coords.ny });
-  };
-
-  const handleVideoTouchEnd = () => {
-    lastTouchScrollRef.current = null;
-    if (touchActiveButtonRef.current !== null) {
-      sendControlEvent({ kind: 'mouseup', button: touchActiveButtonRef.current });
-      touchActiveButtonRef.current = null;
-      if (touchButton !== 0) setTouchButton(0);
-    }
-  };
-
-  const sendDoubleClick = () => {
-    const coords = lastPointerCoordsRef.current || { nx: 0.5, ny: 0.5 };
-    sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: 0 });
-    setTimeout(() => sendControlEvent({ kind: 'mouseup', button: 0 }), 25);
-    setTimeout(() => sendControlEvent({ kind: 'mousedown', nx: coords.nx, ny: coords.ny, button: 0 }), 80);
-    setTimeout(() => sendControlEvent({ kind: 'mouseup', button: 0 }), 105);
-  };
+  useEffect(() => {
+    setTouchButton(0);
+    const video = remoteVideoRef.current;
+    if (!video || viewerStatus !== 'connected' || !controlActive ||
+        !remoteAllowsControl || remoteSourceInfo.kind !== 'screen') return;
+    return bindRemotePointer(video, {
+      send: sendControlEvent,
+      focus: () => viewportBoxRef.current?.focus({ preventScroll: true }),
+      getMode: () => touchMode.current,
+      resetMode: () => { touchMode.current = 0; setTouchButton(0); },
+    });
+    // Transport and video references are read when the event is dispatched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewerStatus, controlActive, remoteAllowsControl, remoteSourceInfo.kind, remoteSourceInfo.name]);
 
   const isEditableTarget = (target) => {
     if (!target || typeof target.tagName !== 'string') return false;
@@ -1911,8 +1809,10 @@ export default function RemoteDesktopWorkspace() {
                           <button type="button" aria-pressed={touchButton === 1}
                             onClick={() => setTouchButton(b => b === 1 ? 0 : 1)}
                             title="Use a middle-click on the next tap">Middle</button>
-                          <button type="button" onClick={sendDoubleClick} title="Double-click at the last tapped spot">
-                            2× Click
+                          <button type="button" aria-pressed={touchButton === 'double'}
+                            onClick={() => setTouchButton(b => b === 'double' ? 0 : 'double')}
+                            title="Double-click on the next tap">
+                            {touchButton === 'double' ? 'Tap target' : '2× Click'}
                           </button>
                           <button type="button" aria-expanded={showVirtualKeyboard} aria-pressed={showVirtualKeyboard}
                             onClick={() => setShowVirtualKeyboard(v => !v)}>
@@ -1938,13 +1838,7 @@ export default function RemoteDesktopWorkspace() {
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
-                  onMouseMove={handleVideoMouseMove}
-                  onMouseDown={handleVideoMouseDown}
-                  onMouseUp={handleVideoMouseUp}
-                  onWheel={handleVideoWheel}
-                  onTouchStart={handleVideoTouchStart}
-                  onTouchMove={handleVideoTouchMove}
-                  onTouchEnd={handleVideoTouchEnd}
+                  draggable={false}
                   onContextMenu={(e) => e.preventDefault()}
                   className={`w-full h-full object-contain touch-none ${
                     viewerStatus === 'connected' ? 'block' : 'hidden'
@@ -2154,16 +2048,14 @@ export default function RemoteDesktopWorkspace() {
               </div>
               <div className="vd-surface vd-permissions">
                 <h2 className="vd-heading"><ShieldCheck /> Permissions</h2>
-                <PermissionSwitch icon={MousePointer2} label="Remote mouse and keyboard"
+                <PermissionSwitch icon={MousePointer2} label="Full control"
                   description={!canControl ? 'This host only supports viewing.' :
-                    selectedSource?.kind === 'window' ? 'Windows are view only. Select a screen for control.' : ''}
-                  disabled={!canControl} checked={canControl && Boolean(hostInfo?.allowRemoteControl)}
-                  onChange={async next => {
-                    setHostInfo(await api.setRemoteControl(next));
-                    if (internetHostConnRef.current?.open) {
-                      internetHostConnRef.current.send({ type: 'host-control-state', allowRemoteControl: next });
-                    }
-                  }} />
+                    selectedSource?.kind === 'window' ? 'View only. Select a full display to allow control.' :
+                    !selectedSource?.bounds ? 'Select an available Windows display.' :
+                    'Allow remote mouse, keyboard and touch input.'}
+                  disabled={!canControl || !selectedSource?.bounds}
+                  checked={Boolean(canControl && selectedSource?.bounds && hostInfo?.allowRemoteControl)}
+                  onChange={async next => setHostInfo(await api.setRemoteControl(next))} />
                 <PermissionSwitch icon={FolderInput} label="Allow incoming files"
                   checked={hostInfo?.allowFileTransfer !== false}
                   onChange={async next => setHostInfo(await api.setFileTransfer(next))} />
@@ -2285,8 +2177,8 @@ export default function RemoteDesktopWorkspace() {
 
               <p className="text-sm text-slate-700 break-words">
                 {selectedSourceId ? <>Share <strong>{sources.find(s => s.id === selectedSourceId)?.name}</strong>
-                  {hostInfo?.allowRemoteControl && screenSources.some(s => s.id === selectedSourceId)
-                    ? ' with mouse and keyboard control' : ' in view-only mode'}?</> : 'No source is available. Reject and select a source before trying again.'}
+                  {hostInfo?.allowRemoteControl && selectedSource?.bounds && selectedSource.kind === 'screen'
+                    ? ' with full mouse, keyboard and touch control' : ' in view-only mode'}?</> : 'No source is available. Reject and select a source before trying again.'}
               </p>
               <div className="grid grid-cols-2 gap-3">
                 <button

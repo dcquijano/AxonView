@@ -128,6 +128,7 @@ async function mountHost(t, mode) {
     },
     '../data/downloads': { APP_VERSION: 'test' }, '../lib/deviceIdentity': {},
     '../lib/shareSource': require('../src/lib/shareSource.js'),
+    '../lib/remotePointer': require('../src/lib/remotePointer.js'),
     '../lib/webFileTransfer': require('../src/lib/webFileTransfer.js'),
     '../lib/internetTransport': { ...require('../src/lib/internetTransport.js'), loadOrCreateDeviceId: () => '123456789', loadTurnConfig: () => ({}) },
     '../lib/lanUrl': require('../src/lib/lanUrl.js'),

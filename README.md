@@ -35,6 +35,12 @@ Use Internet ID for the simplest setup. For LAN, configure the desktop host with
 
 If a connection fails, check the certificate, port, private network firewall profile and local network permission. On a device that trusts the host certificate, open `https://<host>:47890/health` to check reachability. Do not bypass certificate warnings. See [OWASP WebSocket transport guidance](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html#always-use-wss-websocket-secure).
 
+## Control a Windows PC from your phone
+
+On the PC, choose the full display under **Screens**, enable **Full control** in **Permissions** and approve the expected viewer. **Allow incoming files** is independent. App windows and Mac hosts remain view only.
+
+On your phone, check that **Control on** appears above the live video. Tap directly to click, drag with one finger or scroll with two. For a right, middle or double click, select **Right-click**, **Middle** or **2× Click**, then tap the target. Open **Keys** to type. A host can revoke control at any time.
+
 ## During a session
 
 - **Video** uses WebRTC with capture up to 1920 × 1080 at 30 fps. The host adapts the video bitrate when supported. The viewer shows available live resolution, frame rate, bitrate and round-trip time.
