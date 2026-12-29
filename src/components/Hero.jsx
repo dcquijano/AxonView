@@ -118,46 +118,50 @@ export default function Hero({ onOpenDownload }) {
                 </div>
               </div>
 
-              {/* Simulated remote desktop workspace */}
-              <div className="p-5 sm:p-6 bg-gradient-to-br from-slate-900 via-[#151936] to-slate-950 min-h-[250px] flex flex-col justify-between">
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="col-span-2 bg-white/5 border border-white/10 rounded-xl p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] uppercase tracking-wider text-indigo-300 font-semibold">
-                        Preview
-                      </span>
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono">
-                        {activePreview.mode}
-                      </span>
-                    </div>
-                    <div className="h-20 rounded-lg bg-gradient-to-r from-indigo-500/20 via-purple-500/20 to-blue-500/20 border border-indigo-400/20 flex items-center justify-center px-4">
-                      <div className="text-center">
-                        <p className="text-xs font-semibold text-white">
-                          {activePreview.source}
-                        </p>
-                        <p className="text-[11px] text-slate-300 mt-0.5">
-                          {activePreview.input}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
+              {/* Real live remote desktop session preview */}
+              <div className="p-4 sm:p-5 bg-gradient-to-br from-slate-900 via-[#151936] to-slate-950 space-y-3.5">
+                <div className="relative overflow-hidden rounded-xl border border-indigo-400/25 bg-slate-950 shadow-inner">
+                  <img
+                    src="./images/live-session-preview.jpg"
+                    alt="VeloxDesk live remote desktop session streaming a Windows PC"
+                    className="w-full h-auto aspect-[16/10] object-cover object-top block"
+                    loading="eager"
+                  />
+                  <span className="absolute top-2.5 right-2.5 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-950/80 border border-emerald-400/40 text-emerald-300 backdrop-blur-xs">
+                    Live · {activePreview.mode}
+                  </span>
+                </div>
 
-                  <div className="bg-white/5 border border-white/10 rounded-xl p-3.5 flex flex-col justify-between">
-                    <span className="text-[11px] text-slate-400 font-medium">Access</span>
-                    <div className="my-2">
-                      <ShieldCheck className="w-6 h-6 text-purple-400 mb-1" />
-                      <p className="text-xs font-semibold text-white leading-snug">
-                        {activePreview.access}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2 bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-indigo-300 font-semibold">
+                        {activePreview.source}
+                      </p>
+                      <p className="text-xs font-semibold text-white mt-0.5">
+                        {activePreview.input}
                       </p>
                     </div>
-                    <span className="text-[10px] text-emerald-400 font-medium">
-                      Session PIN
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono shrink-0">
+                      {activePreview.mode}
                     </span>
+                  </div>
+
+                  <div className="bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center gap-2.5">
+                    <ShieldCheck className="w-5 h-5 text-purple-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white leading-tight truncate">
+                        {activePreview.access}
+                      </p>
+                      <span className="text-[10px] text-emerald-400 font-medium">
+                        Session PIN
+                      </span>
+                    </div>
                   </div>
                 </div>
 
                 {/* Session capabilities */}
-                <div className="mt-5 pt-3.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                   <span>Adaptive video</span>
                   <span>Up to <strong className="text-white">1080p at 30 fps</strong></span>
                   <span className="text-indigo-300 font-medium">WebRTC</span>
