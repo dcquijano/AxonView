@@ -144,7 +144,8 @@ jobs:
   build-ios:
     if: ${{ !inputs.target_tag }}
     needs: verify
-    runs-on: macos-latest
+    # Retry on a separate Intel macOS pool if GitHub cannot allocate an arm64 runner.
+    runs-on: ${{ github.run_attempt != '1' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -178,6 +179,7 @@ jobs:
         with:
           name: veloxdesk-ios
           path: VeloxDesk-*.ipa
+          if-no-files-found: error
 
   # Publish Windows & Android as soon as they finish (don't wait on slow macOS queues).
   release:
