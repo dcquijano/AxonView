@@ -58,7 +58,9 @@ jobs:
   build-macos:
     if: always() && (needs.verify.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.target_tag != ''))
     needs: verify
-    runs-on: macos-15
+    # Keep the normal release on Apple Silicon. Use a separate runner pool
+    # for retries and recovery if GitHub cannot allocate an arm64 Mac.
+    runs-on: ${{ (github.run_attempt != '1' || inputs.target_tag) && 'macos-26-intel' || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -77,6 +79,7 @@ jobs:
         with:
           name: veloxdesk-macos
           path: release/*.dmg
+          if-no-files-found: error
 
   build-android:
     if: ${{ !inputs.target_tag }}

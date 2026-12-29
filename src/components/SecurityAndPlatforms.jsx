@@ -42,13 +42,13 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
 
   const body = (
     <>
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 shrink-0 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center text-white">
+      <div className="flex items-start justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center text-white">
             <PlatformLogo platform={name} className="w-5 h-5" />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <div className="text-base font-semibold text-white">{name}</div>
               {available && entry.version && (
                 <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-white/10 text-indigo-200">
@@ -56,7 +56,7 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
                 </span>
               )}
             </div>
-            <div className="text-xs text-slate-300">{meta.detail}</div>
+            <div className="text-xs text-slate-300 break-words">{meta.detail}</div>
           </div>
         </div>
         {available ? (
@@ -66,7 +66,7 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
         )}
       </div>
       <div
-        className={`mt-3 inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+        className={`mt-3 inline-flex max-w-full flex-wrap items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full break-words ${
           available
             ? 'bg-emerald-400/15 text-emerald-300'
             : 'bg-white/10 text-slate-400'
@@ -82,7 +82,7 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
   );
 
   const className =
-    'block text-left rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 hover:border-indigo-400/50 p-4 transition-all cursor-pointer';
+    'block w-full min-w-0 max-w-full overflow-hidden text-left rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 hover:border-indigo-400/50 p-3.5 sm:p-4 transition-all cursor-pointer';
 
   // Ready installers download straight from the card; missing ones open build instructions.
   return available ? (
@@ -137,8 +137,8 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
       <section id="platforms" className="py-16 sm:py-20 bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="p-[2px] rounded-3xl gradient-border-card shadow-xl shadow-indigo-100/70">
-            <div className="rounded-[22px] bg-gradient-to-br from-slate-950 via-[#141736] to-slate-900 px-6 py-12 sm:px-12 sm:py-14 text-white grid lg:grid-cols-12 gap-8 items-center">
-              <div className="lg:col-span-6 space-y-4">
+            <div className="rounded-[22px] bg-gradient-to-br from-slate-950 via-[#141736] to-slate-900 px-4 py-8 sm:px-12 sm:py-14 text-white grid lg:grid-cols-12 gap-6 sm:gap-8 items-center">
+              <div className="lg:col-span-6 min-w-0 space-y-4">
                 <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">
                   Get VeloxDesk for your device
                 </h2>
@@ -158,7 +158,7 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
                 </div>
               </div>
 
-              <div className="lg:col-span-6 grid grid-cols-2 gap-3.5">
+              <div className="lg:col-span-6 min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {PLATFORM_ORDER.map((name) => (
                   <PlatformCard
                     key={name}

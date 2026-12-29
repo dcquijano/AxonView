@@ -122,6 +122,10 @@ async function mountHost(t, mode) {
       ClipboardTools: noop,
     },
     './LanPairing': noop, './FileTransferPanel': noop, './ChatBoxPanel': noop,
+    './WorkspaceControls': {
+      DeviceStrip: noop, EmptyDisplay: noop, IconButton: noop, PermissionSwitch: noop,
+      UpdateNotice: noop, WorkspaceHeader: noop,
+    },
     '../data/downloads': { APP_VERSION: 'test' }, '../lib/deviceIdentity': {},
     '../lib/shareSource': require('../src/lib/shareSource.js'),
     '../lib/webFileTransfer': require('../src/lib/webFileTransfer.js'),

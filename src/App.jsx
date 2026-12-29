@@ -14,27 +14,20 @@ export default function App() {
     typeof window !== 'undefined' && Boolean(window.veloxDesktop?.isElectron);
   const isNativeMobile = Capacitor.isNativePlatform();
 
-  const [activeView, setActiveView] = useState(
-    isElectron || isNativeMobile ? 'remote' : 'overview'
-  );
+  const isApp = isElectron || isNativeMobile;
+  const [activeView, setActiveView] = useState(isApp ? 'remote' : 'overview');
   const [selectedUseCase, setSelectedUseCase] = useState(null);
   const [downloadPlatform, setDownloadPlatform] = useState(null);
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-slate-900">
-      <Navbar
-        activeView={activeView}
-        onChangeView={setActiveView}
-        onOpenDownload={(os) => setDownloadPlatform(os)}
-        isApp={isElectron || isNativeMobile}
-      />
+      {!isApp && (
+        <Navbar activeView={activeView} onChangeView={setActiveView} onOpenDownload={setDownloadPlatform} />
+      )}
 
       <main className="flex-1">
         {activeView === 'remote' ? (
-          <RemoteDesktopWorkspace
-            onOpenDownload={(os) => setDownloadPlatform(os)}
-            onViewOverview={() => setActiveView('overview')}
-          />
+          <RemoteDesktopWorkspace />
         ) : (
           <>
             <Hero onOpenDownload={(os) => setDownloadPlatform(os)} />
@@ -45,7 +38,7 @@ export default function App() {
         )}
       </main>
 
-      <Footer />
+      {!isApp && <Footer />}
 
       <LearnMoreModal
         useCase={selectedUseCase}

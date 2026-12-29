@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Menu, X, Download, Monitor, Sun, Moon, SunMoon } from 'lucide-react';
 import { APP_VERSION, detectPlatform } from '../data/downloads';
 
-function ThemePicker() {
+export function ThemePicker() {
   const [choice, setChoice] = useState(() =>
     typeof document === 'undefined' ? 'system' : document.documentElement.dataset.themeChoice || 'system'
   );
@@ -33,7 +33,7 @@ function ThemePicker() {
   };
 
   return (
-    <label className="relative inline-flex shrink-0 items-center text-slate-700" title="Color theme">
+    <label className="vd-theme relative inline-flex shrink-0 items-center text-slate-700" title="Color theme">
       <Icon aria-hidden="true" className="pointer-events-none absolute left-2 w-4 h-4" />
       <select
         aria-label="Color theme"

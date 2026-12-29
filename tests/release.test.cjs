@@ -60,6 +60,33 @@ test('mobile update prompts require an actual installer for that platform', asyn
   assert.ok(ios.downloadUrl.endsWith('/VeloxDesk-1.5.0.ipa'));
 });
 
+test('macOS updates offer only the newest ready DMG newer than the installed version', async (t) => {
+  const releases = [release('1.5.0', 'VeloxDesk-Setup-1.5.0.exe')];
+  t.mock.method(globalThis, 'fetch', async () => Response.json(releases));
+
+  const missing = await checkGitHubUpdate('1.4.0', 'darwin');
+  assert.equal(missing.status, 'not-available');
+  assert.equal(missing.latestVersion, undefined);
+  assert.match(missing.message, /macOS installer.*1\.5\.0/);
+  assert.ok(!missing.downloadUrl);
+
+  releases.push(release('1.4.0', 'VeloxDesk-1.4.0-universal.dmg'));
+  const pending = await checkGitHubUpdate('1.4.0', 'darwin');
+  assert.equal(pending.status, 'not-available');
+  assert.equal(pending.latestVersion, '1.4.0');
+  assert.ok(!pending.downloadUrl);
+  const fallback = await checkGitHubUpdate('1.3.0', 'darwin');
+  assert.equal(fallback.status, 'available');
+  assert.equal(fallback.latestVersion, '1.4.0');
+  assert.equal(fallback.downloadUrl, `${GITHUB_RELEASES_URL}/download/v1.4.0/VeloxDesk-1.4.0-universal.dmg`);
+
+  releases[0] = release('1.5.0', 'VeloxDesk-1.5.0-universal.dmg');
+  const ready = await checkGitHubUpdate('1.4.0', 'darwin');
+  assert.equal(ready.status, 'available');
+  assert.equal(ready.fileName, 'VeloxDesk-1.5.0-universal.dmg');
+  assert.equal(ready.downloadUrl, `${GITHUB_RELEASES_URL}/download/v1.5.0/${ready.fileName}`);
+});
+
 test('failed release requests are not treated as a successful version check', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 403 }));
   assert.equal((await checkGitHubUpdate('1.3.0', 'android')).status, 'error');

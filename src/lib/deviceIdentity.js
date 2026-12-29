@@ -16,10 +16,12 @@ export async function checkGitHubUpdate(currentVersion, platform = Capacitor.get
       return { status: 'error', version, message: 'No published release found on GitHub.' };
     }
 
-    const mobile = { android: 'Android', ios: 'iOS' }[platform];
-    const entry = mobile && manifest.platforms[mobile];
-    const availableVersion = mobile ? entry?.version : manifest.version;
-    if ((!mobile || entry?.available) && compareVersions(availableVersion, version) > 0) {
+    const installerPlatform = { android: 'Android', ios: 'iOS', darwin: 'macOS' }[platform];
+    const entry = installerPlatform && manifest.platforms[installerPlatform];
+    const availableVersion = installerPlatform
+      ? (entry?.available ? entry.version : undefined)
+      : manifest.version;
+    if (availableVersion && compareVersions(availableVersion, version) > 0) {
       return {
         status: 'available',
         version,
@@ -27,19 +29,19 @@ export async function checkGitHubUpdate(currentVersion, platform = Capacitor.get
         downloadUrl: entry?.url || '',
         fileName: entry?.fileName || '',
         releaseUrl: manifest.releaseUrl,
-        message: mobile
-          ? `VeloxDesk v${availableVersion} for ${mobile} is available. Installed version is v${version}.`
+        message: installerPlatform
+          ? `VeloxDesk v${availableVersion} for ${installerPlatform} is available. You have v${version}.`
           : `VeloxDesk v${availableVersion} is available. This web viewer is v${version}.`,
       };
     }
 
-    const pending = mobile && compareVersions(manifest.version, version) > 0;
+    const pending = installerPlatform && compareVersions(manifest.version, version) > 0;
     return {
       status: 'not-available',
       version,
-      latestVersion: entry?.available ? entry.version : mobile ? undefined : manifest.version,
+      latestVersion: availableVersion,
       message: pending
-        ? `No ${mobile} installer is available for v${manifest.version} yet. Check again later.`
+        ? `The ${installerPlatform} installer for v${manifest.version} isn’t ready yet.`
         : `VeloxDesk v${version} is up to date.`,
     };
   } catch (error) {

@@ -31,7 +31,8 @@ export function LearnMoreModal({ useCase, onClose, onDownload }) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+        className="w-full max-w-lg max-h-[90dvh] rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-y-auto"
+        role="dialog" aria-modal="true" aria-label={useCase.label}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
@@ -48,7 +49,8 @@ export function LearnMoreModal({ useCase, onClose, onDownload }) {
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
+        <img src={useCase.image} alt="" className="w-full h-36 sm:h-48 object-cover" />
+        <div className="p-5 sm:p-6 space-y-4">
           <h3 className="text-xl font-bold text-slate-900">{useCase.title}</h3>
           <p className="text-sm text-slate-600 leading-relaxed">
             {useCase.learnMoreDetails.summary}
@@ -137,9 +139,9 @@ export function DownloadModal({ platform, onClose }) {
           </button>
         </div>
 
-        <div className="p-6 space-y-5 overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-4 sm:space-y-5 overflow-y-auto">
           {/* Platform tabs with availability dots */}
-          <div className="grid grid-cols-4 gap-2 bg-slate-100 p-1 rounded-xl">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-100 p-1 rounded-xl">
             {PLATFORM_ORDER.map((os) => {
               const isReady = Boolean(manifest?.platforms?.[os]?.available);
               return (
@@ -150,7 +152,7 @@ export function DownloadModal({ platform, onClose }) {
                     setSelectedPlatform(os);
                     setCopied(false);
                   }}
-                  className={`relative inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`relative inline-flex min-w-0 items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     selectedPlatform === os
                       ? 'bg-white text-indigo-600 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'

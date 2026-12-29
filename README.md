@@ -1,13 +1,15 @@
 # VeloxDesk
 
-Remote desktop and screen sharing by Darius Q. Cumpio. Version 1.3.0 supports one incoming viewer at a time, across both Internet and LAN modes.
+Remote desktop and screen sharing by Darius Q. Cumpio. VeloxDesk supports one incoming viewer at a time across Internet and LAN modes.
 
 ## Start a session
 
-1. Open the desktop app on the host PC. Select a display or one app window. Only a shared Windows display supports remote mouse and keyboard input. Mac hosts and individual windows are view only.
+1. On the host PC, open **Screen sharing** and select a source under **Screens** or **Windows**. Only a shared Windows display supports remote mouse and keyboard input. Mac hosts and individual windows are view only.
 2. On a viewer, choose **Internet ID**, enter the host’s nine-digit ID and six-digit session PIN, then select **Connect**. Mobile apps and browsers only act as viewers. Keep the host app open in Remote Desktop.
 3. Check the viewer, source and control permission on the host before accepting. Approval is on by default. Requests expire after 45 seconds. A pending request also reserves the viewer slot.
-4. Use **Disconnect** on the host or **End** on the viewer. If capture fails or a shared window closes, sharing stops. Select a source again and reconnect.
+4. Use **Disconnect** on the host or **End session** on the viewer. If capture fails or a shared window closes, sharing stops. Select a source again and reconnect.
+
+The host PIN starts hidden. Use the eye to reveal it for up to 30 seconds, or the copy button to copy it without displaying it. Share it only with a trusted viewer. **File transfer**, **Chat** and **History** are in the toolbar. The cloud button checks for updates. On Mac it opens a download link for the newest available DMG when an update is ready.
 
 Internet mode uses PeerJS signaling and WebRTC. Networks that block direct connections may require a TURN relay under **Relay settings**. Relay configuration, including credentials, is saved in local app storage. Use short-lived relay credentials on shared machines.
 
@@ -19,7 +21,7 @@ Update both devices before using LAN. Version 1.3.0 requires verified secure Web
 
 **Desktop to desktop**
 
-1. On the host, open **This PC’s LAN certificate** and export the public certificate. Transfer only that file to the viewing computer through a trusted channel.
+1. On the host, select the settings icon next to **LAN address**, open **This PC’s LAN certificate** and export the public certificate. Transfer only that file to the viewing computer through a trusted channel.
 2. On the viewer, select **LAN IP**, enter the host’s IPv4 address or DNS name and port, and choose **Pair a PC or choose a trusted device**. Import the public certificate.
 3. Compare the full SHA-256 fingerprints on both PCs. Confirm only a match. Enter the session PIN and connect. A saved pairing applies to that address and port only and can be removed with **Forget**.
 
@@ -76,3 +78,5 @@ Use JDK 21 and Android SDK 37. Production builds require a stable release signin
 Without these settings the Android release build fails. The workflow runs `apksigner verify` on the release APK before uploading it. Previously installed debug builds may require a backup and uninstall before moving to the release signature. Test upgrades on a separate device and retain the same release signing key for future versions. See [Android app signing](https://developer.android.com/studio/publish/app-signing).
 
 The CI workflow tests and builds the web app on branch pushes and pull requests. **Build Installers** runs manually or for a version tag matching `package.json`. A matching tag publishes successful platform builds to GitHub Releases. Windows and Android can arrive before Apple builds. The download page looks for a usable installer per platform across the latest 100 releases. It excludes older Android debug packages. Windows builds remain unsigned, macOS builds are not notarized, and CI produces an unsigned iOS IPA for sideloading.
+
+If GitHub cannot allocate an Apple Silicon runner, rerun the failed Mac job to use an Intel runner. Both build a universal DMG. For a release that predates this workflow change, run **Build Installers** from the updated branch with `target_tag` set to the existing release tag. This rebuilds the Mac installer from that tag and publishes it to the release.

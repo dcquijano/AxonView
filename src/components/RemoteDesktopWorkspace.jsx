@@ -4,33 +4,14 @@ import { Peer } from 'peerjs';
 import { lanUrl } from '../lib/lanUrl';
 import { createViewerSession } from '../lib/viewerSession';
 import {
-  Monitor,
-  AppWindow,
-  RefreshCw,
-  Copy,
-  Check,
-  Wifi,
-  Globe,
-  ShieldCheck,
-  MousePointer2,
-  Maximize2,
-  Minimize2,
-  Power,
-  PlugZap,
-  AlertCircle,
-  KeyRound,
-  Keyboard,
-  Send,
-  Smartphone,
-  FileUp,
-  History,
-  MessageSquare,
-  UserCheck,
-  UserX,
-  DownloadCloud,
-  Sparkles,
-  SlidersHorizontal,
+  Monitor, AppWindow, RefreshCw, Check, Wifi, Globe, ShieldCheck, MousePointer2,
+  Maximize2, Minimize2, Power, Cable, AlertCircle, LockKeyhole, Keyboard, Send,
+  FileUp, History, MessageSquare, UserCheck, UserX, SlidersHorizontal, ArrowRight,
+  ChevronDown, ScreenShare, FolderInput,
 } from 'lucide-react';
+import {
+  DeviceStrip, EmptyDisplay, IconButton, PermissionSwitch, UpdateNotice, WorkspaceHeader,
+} from './WorkspaceControls';
 import { openSelectedSource, stopStream } from '../lib/shareSource';
 import { useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
 import LanPairing from './LanPairing';
@@ -108,8 +89,8 @@ export default function RemoteDesktopWorkspace() {
   const [hostInfo, setHostInfo] = useState(null);
   const [sources, setSources] = useState([]);
   const [selectedSourceId, setSelectedSourceId] = useState('');
+  const [sourceKind, setSourceKind] = useState('screen');
   const [loadingSources, setLoadingSources] = useState(false);
-  const [copiedField, setCopiedField] = useState('');
   const [connectedViewer, setConnectedViewer] = useState(null);
 
   // Viewer state (Electron + Android + iOS + Web)
@@ -178,13 +159,13 @@ export default function RemoteDesktopWorkspace() {
   const sharing = useRef(false);
 
   const handleCheckUpdates = async () => {
-    if (api) {
+    // macOS ships a DMG for manual installation, Windows uses electron-updater.
+    if (api && api.platform !== 'darwin') {
       api.checkForUpdates();
       return;
     }
     setUpdaterState({ status: 'checking', version: APP_VERSION, message: '' });
-    const result = await checkGitHubUpdate(APP_VERSION);
-    setUpdaterState(result);
+    setUpdaterState(await checkGitHubUpdate(APP_VERSION, api?.platform));
   };
 
   // Refs for WebRTC & Signaling
@@ -235,13 +216,6 @@ export default function RemoteDesktopWorkspace() {
   useEffect(() => {
     hostInfoRef.current = hostInfo;
   }, [hostInfo]);
-
-  const copyText = (text, field) => {
-    if (!text) return;
-    navigator.clipboard?.writeText(String(text));
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(''), 1600);
-  };
 
   const applyFileEvent = useCallback((evt) => {
     setFileTransfers((prev) => {
@@ -1385,7 +1359,7 @@ export default function RemoteDesktopWorkspace() {
   const isEditableTarget = (target) => {
     if (!target || typeof target.tagName !== 'string') return false;
     const tag = target.tagName.toUpperCase();
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+    return ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(tag) || Boolean(target.isContentEditable);
   };
 
   const handleVideoKeyDown = (e) => {
@@ -1462,15 +1436,15 @@ export default function RemoteDesktopWorkspace() {
     setTextInput('');
   };
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
     const el = viewportBoxRef.current;
     if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.();
-      setIsFullscreen(true);
-    } else {
-      document.exitFullscreen?.();
-      setIsFullscreen(false);
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await el.requestFullscreen();
+    } catch {
+      // Keep the in-window player available if the device denies fullscreen.
+      setIsFullscreen(Boolean(document.fullscreenElement));
     }
   };
 
@@ -1481,6 +1455,11 @@ export default function RemoteDesktopWorkspace() {
   }, []);
 
   const viewerBusy = viewerStatus === 'connecting' || viewerStatus === 'connected';
+  useEffect(() => {
+    if (!viewerBusy && document.fullscreenElement === viewportBoxRef.current && isFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }, [viewerBusy, isFullscreen]);
   const activeHostViewer = connectedViewer || internetHostViewer;
   useAdaptiveVideo(() => hostPcRef.current || internetHostCallRef.current?.peerConnection, Boolean(activeHostViewer));
   const hostUsesInternet = !connectedViewer && Boolean(internetHostViewer);
@@ -1638,619 +1617,210 @@ export default function RemoteDesktopWorkspace() {
   const screenSources = sources.filter((s) => s.kind === 'screen');
   const windowSources = sources.filter((s) => s.kind === 'window');
 
+  const selectedSource = sources.find(source => source.id === selectedSourceId);
+  const canControl = api?.platform === 'win32';
+  const canSendInput = remoteAllowsControl && remoteSourceInfo.kind === 'screen';
+  const native = isElectron || isNativeMobile;
+
   return (
-    <section className="py-6 sm:py-10 bg-[#f8f9ff] min-h-[calc(100vh-4rem)]">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 space-y-6">
-        {/* Host Top Identity & LAN IP Bar (shown in Electron Desktop App) */}
-        {isElectron ? (
-          <>
-            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full ${
-                      hostInfo?.serverRunning ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'
-                    }`}
-                  />
-                  <h1 className="text-lg font-bold text-slate-900">
-                    This PC: {hostInfo?.hostname || 'Loading...'}
-                  </h1>
-                  <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
-                    {hostInfo?.serverRunning ? `Listening on port ${hostInfo.port}` : 'Server Stopped'}
-                  </span>
-                  {hostInfo?.version && (
-                    <span className="text-[11px] font-mono text-slate-500">
-                      v{hostInfo.version}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-500">
-                  Only share your ID and PIN with someone you trust. One viewer can connect at a time.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => api.checkForUpdates()}
-                  disabled={updaterState.status === 'checking' || updaterState.status === 'downloading'}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-60 cursor-pointer"
-                  title="Check GitHub Releases for a newer VeloxDesk version"
-                >
-                  <DownloadCloud className="w-4 h-4 text-indigo-600" />
-                  {updaterState.status === 'checking' ? 'Checking...' : 'Check Updates'}
-                </button>
-                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2">
-                  <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-emerald-700 flex items-center gap-1">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          internetHostStatus === 'online'
-                            ? 'bg-emerald-500'
-                            : internetHostStatus === 'connecting'
-                            ? 'bg-amber-400 animate-pulse'
-                            : 'bg-rose-500'
-                        }`}
-                      />
-                      Internet ID ({internetHostStatus === 'online' ? 'Online' : internetHostStatus === 'connecting' ? 'Connecting' : 'Offline'})
-                    </div>
-                    <div className="text-sm font-mono font-bold text-slate-900 tracking-wider">
-                      {formatDeviceId(internetDeviceId)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(formatDeviceId(internetDeviceId), 'internet-id')}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-emerald-700 cursor-pointer"
-                    title="Copy Internet Device ID"
-                  >
-                    {copiedField === 'internet-id' ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const fresh = generateNineDigitId();
-                      saveDeviceId(fresh);
-                      setInternetDeviceId(fresh);
-                    }}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-emerald-700 cursor-pointer"
-                    title="Generate New Internet ID"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
-                </div>
-                {hostInfo?.serverRunning && <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
-                  <Wifi className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
-                      My LAN IP
-                    </div>
-                    <div className="text-sm font-mono font-bold text-slate-900">
-                      {hostInfo?.primaryIp || '127.0.0.1'}:{hostInfo?.port || 47890}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(hostInfo?.primaryIp, 'ip')}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                    title="Copy IP Address"
-                  >
-                    {copiedField === 'ip' ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>}
-
-                <div className="flex items-center gap-2 bg-[#eff3ff] border border-indigo-100 rounded-xl px-3.5 py-2">
-                  <KeyRound className="w-4 h-4 text-purple-600 shrink-0" />
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
-                      Session PIN
-                    </div>
-                    <div className="text-sm font-mono font-bold text-slate-900 tracking-wider">
-                      {hostInfo?.pin || '------'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(hostInfo?.pin, 'pin')}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                    title="Copy PIN"
-                  >
-                    {copiedField === 'pin' ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => setHostInfo(await api.regeneratePin())}
-                    className="p-1.5 rounded-lg hover:bg-white text-slate-500 hover:text-indigo-600 cursor-pointer"
-                    title="Generate New PIN"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <LanPairing local api={api} info={hostInfo} setInfo={setHostInfo} />
-
-            {/* Auto-updater status banner */}
-            {updaterState.status !== 'idle' && (
-              <div
-                className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
-                  updaterState.status === 'error'
-                    ? 'bg-rose-50 border-rose-200 text-rose-800'
-                    : updaterState.status === 'available' || updaterState.status === 'downloaded'
-                    ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
-                    : 'bg-white border-slate-200 text-slate-700'
-                }`}
-              >
-                <div className="flex items-center gap-2 font-medium">
-                  <Sparkles className="w-4 h-4 shrink-0 text-indigo-600" />
-                  {updaterState.status === 'checking' && 'Checking GitHub Releases for updates...'}
-                  {updaterState.status === 'available' &&
-                    `VeloxDesk v${updaterState.latestVersion} is available (you have v${updaterState.version}).`}
-                  {updaterState.status === 'downloading' &&
-                    `Downloading update... ${updaterState.percent || 0}%`}
-                  {updaterState.status === 'downloaded' &&
-                    `Update v${updaterState.latestVersion || ''} is ready. Restart to install.`}
-                  {(updaterState.status === 'not-available' ||
-                    updaterState.status === 'dev' ||
-                    updaterState.status === 'error') &&
-                    updaterState.message}
-                </div>
-                <div className="flex items-center gap-2">
-                  {updaterState.status === 'available' && (
-                    <button
-                      type="button"
-                      onClick={() => api.downloadUpdate()}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
-                    >
-                      Download Update
-                    </button>
-                  )}
-                  {updaterState.status === 'downloaded' && (
-                    <button
-                      type="button"
-                      onClick={() => api.installUpdate()}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
-                    >
-                      Restart &amp; Install
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setUpdaterState({ status: 'idle', message: '', percent: 0 })}
-                    className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer px-1"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {hostInfo?.addresses?.length > 1 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 px-1">
-                <span className="font-semibold text-slate-700">Available Interfaces:</span>
-                {hostInfo.addresses.map((addr) => (
-                  <button
-                    key={`${addr.interface}-${addr.address}`}
-                    type="button"
-                    onClick={() => copyText(addr.address, addr.address)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 font-mono cursor-pointer"
-                  >
-                    <span className="text-slate-400 font-sans">{addr.interface}:</span>
-                    <span className="font-semibold text-slate-800">{addr.address}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
-              <span className="inline-flex items-center gap-1.5 font-semibold">
-                <Smartphone className="w-4 h-4" /> Viewer · v{APP_VERSION}
-              </span>
-              <button type="button" onClick={handleCheckUpdates} disabled={updaterState.status === 'checking'}
-                className="inline-flex items-center gap-1.5 text-indigo-600 hover:underline disabled:opacity-60">
-                <DownloadCloud className="w-4 h-4" />
-                {updaterState.status === 'checking' ? 'Checking…' : 'Check updates'}
-              </button>
-            </div>
-
-            {updaterState.status !== 'idle' && (
-              <div
-                className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
-                  updaterState.status === 'error'
-                    ? 'bg-rose-50 border-rose-200 text-rose-800'
-                    : updaterState.status === 'available'
-                    ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
-                    : 'bg-white border-slate-200 text-slate-700'
-                }`}
-              >
-                <div className="flex items-center gap-2 font-medium">
-                  <Sparkles className="w-4 h-4 shrink-0 text-indigo-600" />
-                  {updaterState.status === 'checking'
-                    ? 'Checking GitHub Releases for updates...'
-                    : updaterState.message}
-                </div>
-                <div className="flex items-center gap-2">
-                  {updaterState.status === 'available' && (updaterState.downloadUrl || updaterState.releaseUrl) && (
-                    <a
-                      href={updaterState.downloadUrl || updaterState.releaseUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
-                    >
-                      {updaterState.fileName?.toLowerCase().endsWith('.apk')
-                        ? `Download APK v${updaterState.latestVersion}`
-                        : updaterState.fileName?.toLowerCase().endsWith('.ipa')
-                        ? `Download IPA v${updaterState.latestVersion}`
-                        : `View v${updaterState.latestVersion}`}
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setUpdaterState({ status: 'idle', message: '', percent: 0 })}
-                    className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer px-1"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+    <section className={`vd-workspace ${native ? 'vd-native' : 'vd-web'}`}>
+      <WorkspaceHeader
+        native={native}
+        openTool={setOpenToolModal}
+        transfers={activeTransferCount}
+        unread={unreadChatCount}
+        checking={['checking', 'downloading'].includes(updaterState.status)}
+        onCheck={handleCheckUpdates}
+      />
+      <div className="vd-wrap vd-content">
+        <UpdateNotice update={updaterState} api={api} dismiss={() => setUpdaterState({ status: 'idle' })} />
+        {isElectron && (
+          <DeviceStrip info={hostInfo} setInfo={setHostInfo} api={api}
+            deviceId={formatDeviceId(internetDeviceId)} status={internetHostStatus}
+            sharing={Boolean(internetHostViewer || incomingRequest?.source === 'internet')}
+            newId={() => {
+              const fresh = generateNineDigitId();
+              saveDeviceId(fresh);
+              setInternetDeviceId(fresh);
+            }} />
         )}
 
-        <div className="grid lg:grid-cols-12 gap-6 items-start">
-          {/* Connect to Another PC / Remote Viewport */}
-          <div className={isElectron ? 'lg:col-span-7 space-y-5' : 'lg:col-span-12 space-y-5'}>
-            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <PlugZap className="w-4 h-4 text-indigo-600" />
-                    Connect to a PC
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {connectMode === 'internet'
-                      ? 'Enter the Internet ID and session PIN shown on the host computer.'
-                      : 'Use an address covered by the host’s trusted TLS certificate. Otherwise, choose Internet ID.'}
-                  </p>
+        <div className={isElectron ? 'vd-grid' : 'vd-grid vd-viewer-only'}>
+          <div className="vd-viewer">
+            <div className="vd-surface vd-connect" hidden={viewerStatus === 'connected'}>
+              <div className="vd-row">
+                <h2 className="vd-heading"><Cable /> Connect to a PC</h2>
+                <div className="vd-segment" role="group" aria-label="Connection method">
+                  {['internet', 'lan'].map(mode => (
+                    <button type="button" key={mode} disabled={viewerBusy}
+                      aria-pressed={connectMode === mode}
+                      onClick={() => { setConnectMode(mode); setViewerError(''); }}>
+                      {mode === 'internet' ? <><Globe /> Internet ID</> : <><Wifi /> LAN IP</>}
+                    </button>
+                  ))}
                 </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="inline-flex bg-slate-100 p-1 rounded-xl text-[11px] font-semibold">
-                    <button
-                      type="button"
-                      disabled={viewerBusy}
-                      onClick={() => {
-                        setConnectMode('internet');
-                        setViewerError('');
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
-                        connectMode === 'internet'
-                          ? 'bg-white text-indigo-600 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Globe className="w-3.5 h-3.5" />
-                      Internet ID
-                    </button>
-                    <button
-                      type="button"
-                      disabled={viewerBusy}
-                      onClick={() => {
-                        setConnectMode('lan');
-                        setViewerError('');
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
-                        connectMode === 'lan'
-                          ? 'bg-white text-indigo-600 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Wifi className="w-3.5 h-3.5" />
-                      LAN IP
-                    </button>
-                  </div>
-
-                  {isElectron && connectMode === 'lan' && !viewerBusy && (
-                    <button
-                      type="button"
-                      onClick={() => {
+              </div>
+              <form onSubmit={handleConnectRemote} className={`vd-form vd-form-${connectMode}`}>
+                {connectMode === 'internet' ? (
+                  <label htmlFor="rd-device-id">
+                    Remote Internet ID
+                    <span className="vd-field">
+                      <Monitor />
+                      <input id="rd-device-id" name="remoteDeviceId" disabled={viewerBusy} type="text"
+                        inputMode="numeric" value={remoteDeviceId} onChange={e => setRemoteDeviceId(e.target.value)}
+                        placeholder="000 000 000" required />
+                    </span>
+                  </label>
+                ) : (
+                  <>
+                    <label htmlFor="rd-ip">
+                      IP address or host name
+                      <span className="vd-field">
+                        <Wifi />
+                        <input id="rd-ip" name="remoteIp" disabled={viewerBusy} type="text"
+                          value={remoteIp} onChange={e => setRemoteIp(e.target.value)}
+                          placeholder="192.168.1.45" required />
+                      </span>
+                    </label>
+                    <label htmlFor="rd-port">
+                      Port
+                      <span className="vd-field">
+                        <input id="rd-port" name="remotePort" disabled={viewerBusy} type="text" inputMode="numeric"
+                          value={remotePort} onChange={e => setRemotePort(e.target.value)} placeholder="47890" required />
+                      </span>
+                    </label>
+                  </>
+                )}
+                <label htmlFor="rd-pin">
+                  Session PIN
+                  <span className="vd-field">
+                    <LockKeyhole />
+                    <input id="rd-pin" name="remotePin" disabled={viewerBusy} type="password" maxLength={6}
+                      autoComplete="one-time-code" inputMode="numeric" value={remotePin}
+                      onChange={e => setRemotePin(e.target.value)} placeholder="6 digits" required />
+                  </span>
+                </label>
+                {viewerBusy ? (
+                  <button type="button" onClick={handleDisconnectRemote} className="vd-cta vd-stop">
+                    <Power /> Cancel
+                  </button>
+                ) : (
+                  <button type="submit" className="vd-cta">Connect <ArrowRight /></button>
+                )}
+              </form>
+              {connectMode === 'lan' && (
+                <>
+                  <div className="vd-row vd-tip">
+                    <span>Use an address covered by the host’s trusted certificate.</span>
+                    {isElectron && !viewerBusy && (
+                      <button type="button" className="vd-link" onClick={() => {
                         setRemoteIp('127.0.0.1');
                         setRemotePort(String(hostInfo?.port || 47890));
                         setRemotePin(hostInfo?.pin || '');
-                      }}
-                      className="text-xs font-medium text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 rounded-lg cursor-pointer shrink-0"
-                    >
-                      Test Local
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <form onSubmit={handleConnectRemote} className="grid sm:grid-cols-12 gap-3">
-                {connectMode === 'internet' ? (
-                  <div className="sm:col-span-7">
-                    <label htmlFor="rd-device-id" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      PC Internet Device ID (9 digits)
-                    </label>
-                    <input
-                      id="rd-device-id"
-                      name="remoteDeviceId" disabled={viewerBusy}
-                      type="text"
-                      inputMode="numeric"
-                      value={remoteDeviceId}
-                      onChange={(e) => setRemoteDeviceId(e.target.value)}
-                      placeholder="e.g. 842 915 307"
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      required
-                    />
+                      }}>Test Local</button>
+                    )}
                   </div>
-                ) : (
-                  <>
-                    <div className="sm:col-span-5">
-                      <label htmlFor="rd-ip" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        PC address or DNS name
-                      </label>
-                      <input
-                        id="rd-ip"
-                        name="remoteIp" disabled={viewerBusy}
-                        type="text"
-                        value={remoteIp}
-                        onChange={(e) => setRemoteIp(e.target.value)}
-                        placeholder="e.g. 192.168.1.45"
-                        className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        required
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label htmlFor="rd-port" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Port
-                      </label>
-                      <input
-                        id="rd-port"
-                        name="remotePort" disabled={viewerBusy}
-                        type="text"
-                        value={remotePort}
-                        onChange={(e) => setRemotePort(e.target.value)}
-                        placeholder="47890"
-                        className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        required
-                      />
-                    </div>
-                  </>
-                )}
-                <div className="sm:col-span-3">
-                  <label htmlFor="rd-pin" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    PC session PIN
-                  </label>
-                  <input
-                    id="rd-pin"
-                    name="remotePin" disabled={viewerBusy}
-                    type="password" maxLength={6} autoComplete="one-time-code"
-                    inputMode="numeric"
-                    value={remotePin}
-                    onChange={(e) => setRemotePin(e.target.value)}
-                    placeholder="6-digit PIN"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    required
-                  />
-                </div>
-                <div className="sm:col-span-2 flex items-end">
-                  {viewerStatus === 'connected' || viewerStatus === 'connecting' ? (
-                    <button
-                      type="button"
-                      onClick={handleDisconnectRemote}
-                      className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-semibold py-2.5 px-3 rounded-lg cursor-pointer"
-                    >
-                      <Power className="w-4 h-4" />
-                      {viewerStatus === 'connected' ? 'End' : 'Cancel'}
-                    </button>
-                  ) : (
-                    <button
-                      type="submit"
-                      className="w-full inline-flex items-center justify-center gap-1.5 bg-[#f43e63] hover:bg-[#e12d52] disabled:opacity-60 text-white text-sm font-semibold py-2.5 px-3 rounded-lg cursor-pointer"
-                    >
-                      Connect
-                    </button>
+                  {isElectron && (
+                    <LanPairing api={api} info={hostInfo} setInfo={setHostInfo}
+                      host={remoteIp} port={remotePort} busy={viewerBusy}
+                      select={(host, port) => { setRemoteIp(host); setRemotePort(port); setRemotePin(''); }} />
                   )}
-                </div>
-              </form>
-
-              {isElectron && connectMode === 'lan' && (
-                <LanPairing api={api} info={hostInfo} setInfo={setHostInfo}
-                  host={remoteIp} port={remotePort} busy={viewerBusy}
-                  select={(host, port) => { setRemoteIp(host); setRemotePort(port); setRemotePin(''); }} />
+                </>
               )}
-
-              {reconnecting && !waitingHostName && !linkReady && (
-                <p role="status" className="text-xs text-slate-600">
-                  Connection lost. Retrying once. The host may need to approve again.
-                </p>
-              )}
-
               {connectMode === 'internet' && (
-                <div className="pt-1 space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowRelaySettings((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 hover:text-indigo-600 cursor-pointer"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    {showRelaySettings ? 'Hide Relay (TURN) Settings' : 'Relay (TURN) Settings (optional, for strict 4G/5G NAT)'}
+                <div>
+                  <button type="button" className="vd-link vd-relay-link"
+                    aria-expanded={showRelaySettings} onClick={() => setShowRelaySettings(v => !v)}>
+                    <SlidersHorizontal /> Relay settings <ChevronDown />
                   </button>
                   {showRelaySettings && (
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 grid sm:grid-cols-3 gap-2.5 text-xs">
-                      <input
-                        type="text"
-                        value={turnConfig.urls}
-                        onChange={(e) => {
-                          const next = { ...turnConfig, urls: e.target.value };
-                          setTurnConfig(next);
-                          saveTurnConfig(next);
-                        }}
-                        placeholder="turn:relay.example.com:3478"
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      />
-                      <input
-                        type="text"
-                        value={turnConfig.username}
-                        onChange={(e) => {
-                          const next = { ...turnConfig, username: e.target.value };
-                          setTurnConfig(next);
-                          saveTurnConfig(next);
-                        }}
-                        placeholder="TURN username"
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      />
-                      <input
-                        type="password"
-                        value={turnConfig.credential}
-                        onChange={(e) => {
-                          const next = { ...turnConfig, credential: e.target.value };
-                          setTurnConfig(next);
-                          saveTurnConfig(next);
-                        }}
-                        placeholder="TURN credential"
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      />
+                    <div className="vd-relay">
+                      <p className="vd-tip">Use a TURN relay if your network blocks direct connections. Credentials are saved on this device.</p>
+                      {[
+                        ['urls', 'TURN server URL', 'turn:relay.example.com:3478'],
+                        ['username', 'TURN username', 'Username'],
+                        ['credential', 'TURN credential', 'Password'],
+                      ].map(([field, label, placeholder]) => (
+                        <div key={field} className="vd-field">
+                          <input type={field === 'credential' ? 'password' : 'text'} value={turnConfig[field]}
+                            aria-label={label} placeholder={placeholder}
+                            onChange={e => {
+                              const next = { ...turnConfig, [field]: e.target.value };
+                              setTurnConfig(next);
+                              saveTurnConfig(next);
+                            }} />
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
               )}
-
-              {viewerError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{viewerError}</span>
-                </div>
-              )}
+              {viewerError && <div className="vd-notice" role="alert"><AlertCircle />{viewerError}</div>}
             </div>
 
-            {/* Remote Screen Viewport */}
+            {/* Keep the video element mounted while negotiating the stream. */}
             <div
               ref={viewportBoxRef}
               tabIndex={0}
               onKeyDown={handleVideoKeyDown}
               onKeyUp={handleVideoKeyUp}
-              className="rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 shadow-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className={`vd-display vd-surface ${viewerStatus === 'connected' ? 'vd-live' : ''}`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 bg-slate-900 border-b border-slate-800 text-xs text-slate-300">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      viewerStatus === 'connected' ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'
-                    }`}
-                  />
-                  <span className="font-semibold text-white truncate max-w-[200px] sm:max-w-none">
-                    {viewerStatus === 'connected'
-                      ? `${remoteHostName} — ${remoteSourceInfo.name}`
-                      : 'Remote Display Viewport'}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <div className="vd-row vd-display-bar">
+                <h2 className="vd-heading">
+                  <Monitor />
+                  <span>{viewerStatus === 'connected'
+                    ? [remoteHostName, remoteSourceInfo.name].filter(Boolean).join(' · ') || 'Remote display'
+                    : 'Remote display'}</span>
+                </h2>
+                <div className="vd-display-actions">
+                  {viewerStatus !== 'connected' && (
+                    <span className="vd-indicator" data-state={viewerStatus}>
+                      {viewerStatus === 'connecting' ? 'Connecting' : viewerStatus === 'error' ? 'Disconnected' : 'Idle'}
+                    </span>
+                  )}
                   {viewerStatus === 'connected' && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => setControlActive(!controlActive)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
-                          controlActive && remoteAllowsControl && remoteSourceInfo.kind === 'screen'
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-800 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        <MousePointer2 className="w-3.5 h-3.5" />
-                        {remoteSourceInfo.kind !== 'screen'
-                          ? 'View Only'
-                          : !remoteAllowsControl
-                          ? 'Host Locked'
-                          : controlActive
-                          ? 'Control On'
-                          : 'Paused'}
+                      <button type="button" disabled={!canSendInput} aria-pressed={canSendInput && controlActive}
+                        onClick={() => {
+                          if (controlActive) sendControlEvent({ kind: 'release-all' });
+                          setControlActive(!controlActive);
+                        }}>
+                        <MousePointer2 />
+                        {remoteSourceInfo.kind !== 'screen' ? 'View only' : !remoteAllowsControl
+                          ? 'Host locked' : controlActive ? 'Control on' : 'Paused'}
                       </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setTouchButton((b) => (b === 2 ? 0 : 2))}
-                        className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                          touchButton === 2
-                            ? 'bg-purple-600 text-white'
-                            : 'bg-slate-800 text-slate-300 hover:text-white'
-                        }`}
-                        title="Next tap performs a right-click"
-                      >
-                        Right-Click
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setTouchButton((b) => (b === 1 ? 0 : 1))}
-                        className={`hidden sm:inline-flex px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                          touchButton === 1
-                            ? 'bg-purple-600 text-white'
-                            : 'bg-slate-800 text-slate-300 hover:text-white'
-                        }`}
-                        title="Next tap performs a middle-click"
-                      >
-                        Middle
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={sendDoubleClick}
-                        className="px-2.5 py-1 rounded-md font-medium bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-                        title="Double-click at the last tapped spot"
-                      >
-                        2× Click
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowVirtualKeyboard(!showVirtualKeyboard)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                          showVirtualKeyboard
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-800 text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        <Keyboard className="w-3.5 h-3.5" />
-                        Keys
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={toggleFullscreen}
-                        className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                        title="Toggle Fullscreen"
-                      >
-                        {isFullscreen ? (
-                          <Minimize2 className="w-3.5 h-3.5" />
-                        ) : (
-                          <Maximize2 className="w-3.5 h-3.5" />
-                        )}
+                      {canSendInput && controlActive && (
+                        <>
+                          <button type="button" aria-pressed={touchButton === 2}
+                            onClick={() => setTouchButton(b => b === 2 ? 0 : 2)}
+                            title="Use a right-click on the next tap">Right-click</button>
+                          <button type="button" aria-pressed={touchButton === 1}
+                            onClick={() => setTouchButton(b => b === 1 ? 0 : 1)}
+                            title="Use a middle-click on the next tap">Middle</button>
+                          <button type="button" onClick={sendDoubleClick} title="Double-click at the last tapped spot">
+                            2× Click
+                          </button>
+                          <button type="button" aria-expanded={showVirtualKeyboard} aria-pressed={showVirtualKeyboard}
+                            onClick={() => setShowVirtualKeyboard(v => !v)}>
+                            <Keyboard /> Keys
+                          </button>
+                        </>
+                      )}
+                      <button className="vd-end" type="button" onClick={handleDisconnectRemote}>
+                        <Power /> End session
                       </button>
                     </>
+                  )}
+                  {(viewerStatus === 'connected' || isFullscreen) && document.fullscreenEnabled && (
+                    <IconButton label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} onClick={toggleFullscreen}>
+                      {isFullscreen ? <Minimize2 /> : <Maximize2 />}
+                    </IconButton>
                   )}
                 </div>
               </div>
 
-              <div className="relative aspect-video min-h-48 bg-slate-950 flex items-center justify-center touch-none">
+              <div className="vd-stage">
                 <video
                   ref={remoteVideoRef}
                   autoPlay
@@ -2273,21 +1843,8 @@ export default function RemoteDesktopWorkspace() {
                 />
 
                 {viewerStatus !== 'connected' && (
-                  <div className="text-center px-6 py-10 space-y-2.5 max-w-md">
-                    <Monitor className="w-10 h-10 text-slate-600 mx-auto" />
-                    <p className="text-sm font-medium text-slate-300">
-                      {viewerStatus === 'connecting'
-                        ? waitingHostName
-                          ? `Waiting for ${waitingHostName} to accept your connection...`
-                          : linkReady
-                          ? 'Connected. Waiting for the PC to start sharing its screen... (you can already send files)'
-                          : 'Authenticating & establishing WebRTC peer stream...'
-                        : 'No active remote session'}
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      Once the host approves, the shared window or display will appear here.
-                    </p>
-                  </div>
+                  <EmptyDisplay connecting={viewerStatus === 'connecting'} waitingHostName={waitingHostName}
+                    linkReady={linkReady} retrying={reconnecting} />
                 )}
               </div>
 
@@ -2297,14 +1854,8 @@ export default function RemoteDesktopWorkspace() {
                   <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection} />
                 </div>
               )}
-              {viewerStatus === 'connected' && showVirtualKeyboard && (
+              {viewerStatus === 'connected' && canSendInput && controlActive && showVirtualKeyboard && (
                 <div className="bg-slate-900 border-t border-slate-800 p-3 space-y-2.5">
-                  {remoteSourceInfo.kind !== 'screen' && (
-                    <p className="text-[11px] text-amber-300">
-                      This host is sharing a single window (view-only). Ask the host to select a full <strong>Screen</strong> for mouse and keyboard control.
-                    </p>
-                  )}
-
                   {/* Sticky modifier toggles (Ctrl / Alt / Shift / Win) + quick combos */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {MOD_KEYS.map((m) => (
@@ -2428,300 +1979,90 @@ export default function RemoteDesktopWorkspace() {
                 clear={() => setClipboardOffer(null)} />
             )}
 
-            {/* Quick Tools Bar (opens File Transfer, Session Chat & Session History modals) */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <button
-                type="button"
-                onClick={() => setOpenToolModal('files')}
-                className="flex items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 shadow-xs px-4 py-3 text-left transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                    <FileUp className="w-4 h-4" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-semibold text-slate-900 truncate">
-                      File Transfer
-                    </span>
-                    <span className="block text-[11px] text-slate-500 truncate">
-                      {activeFileTarget ? 'Ready to send & receive' : 'Open transfer window'}
-                    </span>
-                  </span>
-                </span>
-                {activeTransferCount > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[11px] font-bold shrink-0">
-                    {activeTransferCount}
-                  </span>
-                ) : fileTransfers.length > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
-                    {fileTransfers.length}
-                  </span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setUnreadChatCount(0);
-                  setOpenToolModal('chat');
-                }}
-                className="flex items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 shadow-xs px-4 py-3 text-left transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                    <MessageSquare className="w-4 h-4" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-semibold text-slate-900 truncate">
-                      Session Chat
-                    </span>
-                    <span className="block text-[11px] text-slate-500 truncate">
-                      {activeFileTarget ? 'Chat with connected device' : 'Waiting for connection'}
-                    </span>
-                  </span>
-                </span>
-                {unreadChatCount > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full bg-[#f43e63] text-white text-[11px] font-bold shrink-0">
-                    {unreadChatCount}
-                  </span>
-                ) : chatMessages.length > 0 ? (
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
-                    {chatMessages.length}
-                  </span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setOpenToolModal('history')}
-                className="flex items-center justify-between gap-3 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 shadow-xs px-4 py-3 text-left transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                    <History className="w-4 h-4" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-semibold text-slate-900 truncate">
-                      Session History
-                    </span>
-                    <span className="block text-[11px] text-slate-500 truncate">
-                      {sessionHistory.enabled ? 'Saved locally on device' : 'Off (click to manage)'}
-                    </span>
-                  </span>
-                </span>
-                {sessionHistory.rows.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
-                    {sessionHistory.rows.length}
-                  </span>
-                )}
-              </button>
-            </div>
           </div>
 
-          {/* Host Controls (Electron PC only) */}
           {isElectron && (
-            <div className="lg:col-span-5 space-y-5">
-            <div className="rounded-2xl bg-white border border-slate-200 shadow-xs p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    My Displays &amp; Open Windows
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Choose which screen or window remote viewers see.
-                  </p>
+            <aside className="vd-host-tools">
+              <div className="vd-surface vd-sharing">
+                <div className="vd-row">
+                  <h2 className="vd-heading"><ScreenShare /> Screen sharing</h2>
+                  <IconButton label="Refresh screens and windows" onClick={refreshSources} disabled={loadingSources}>
+                    <RefreshCw className={loadingSources ? 'animate-spin' : ''} />
+                  </IconButton>
                 </div>
-                <button
-                  type="button"
-                  onClick={refreshSources}
-                  disabled={loadingSources}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingSources ? 'animate-spin' : ''}`} />
-                  Refresh
-                </button>
-              </div>
-
-              {shareError && <p role="alert" className="text-sm text-rose-700">{shareError}</p>}
-              {switching && <p role="status" className="text-xs text-slate-600">Starting screen capture…</p>}
-              <div className="rounded-xl bg-[#eff3ff] border border-indigo-100 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                    <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    {api.platform === 'win32' ? 'Allow remote mouse and keyboard' : 'View only on this host'}
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label="Allow remote mouse and keyboard"
-                    disabled={api.platform !== 'win32'}
-                    aria-checked={Boolean(hostInfo?.allowRemoteControl)}
-                    onClick={async () => {
-                      const next = !hostInfo?.allowRemoteControl;
-                      const updated = await api.setRemoteControl(next);
-                      setHostInfo(updated);
-                      if (internetHostConnRef.current?.open) {
-                        internetHostConnRef.current.send({
-                          type: 'host-control-state',
-                          allowRemoteControl: next,
-                        });
-                      }
-                    }}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
-                      hostInfo?.allowRemoteControl ? 'bg-indigo-600' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        hostInfo?.allowRemoteControl ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-indigo-200/70">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                    <FileUp className="w-4 h-4 text-indigo-600" />
-                    Allow File Transfer
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label="Allow incoming files"
-                    aria-checked={hostInfo?.allowFileTransfer !== false}
-                    onClick={async () => {
-                      const updated = await api.setFileTransfer(hostInfo?.allowFileTransfer === false);
-                      setHostInfo(updated);
-                    }}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
-                      hostInfo?.allowFileTransfer !== false ? 'bg-indigo-600' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        hostInfo?.allowFileTransfer !== false ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-indigo-200/70">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                    <UserCheck className="w-4 h-4 text-indigo-600" />
-                    Ask to Accept / Reject Connections
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label="Require connection approval"
-                    aria-checked={hostInfo?.requireApproval !== false}
-                    onClick={async () => {
-                      const updated = await api.setRequireApproval(hostInfo?.requireApproval === false);
-                      setHostInfo(updated);
-                    }}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
-                      hostInfo?.requireApproval !== false ? 'bg-indigo-600' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        hostInfo?.requireApproval !== false ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {activeHostViewer ? (
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-indigo-200/70 text-xs">
-                    <span className="text-emerald-700 font-semibold">
-                      Viewer connected: {activeHostViewer.name} ({activeHostViewer.address})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => stopSharing()}
-                      className="text-rose-600 hover:text-rose-800 font-semibold cursor-pointer"
-                    >
-                      Disconnect
-                    </button>
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-slate-500">
-                    Waiting for incoming connection via Internet ID{' '}
-                    <span className="font-mono font-semibold text-emerald-700">
-                      {formatDeviceId(internetDeviceId)}
-                    </span>{' '}
-                    {hostInfo?.serverRunning && <>or LAN{' '}
-                    <span className="font-mono font-semibold text-slate-700">
-                      {hostInfo?.primaryIp}:{hostInfo?.port}
-                    </span></>}
+                {activeHostViewer && (
+                  <div className="vd-notice" role="status">
+                    <span>Sharing with {activeHostViewer.name} ({activeHostViewer.address})</span>
+                    <button type="button" onClick={() => stopSharing()}>Disconnect</button>
                   </div>
                 )}
+                {shareError && <div className="vd-notice" role="alert"><AlertCircle />{shareError}</div>}
+                {switching && <p role="status" className="vd-tip">Starting screen capture…</p>}
+                <div className="vd-source-tabs" role="group" aria-label="Source type">
+                  {['screen', 'window'].map(kind => (
+                    <button key={kind} type="button" aria-pressed={sourceKind === kind} onClick={() => setSourceKind(kind)}>
+                      {kind === 'screen'
+                        ? <>Screens <span>{screenSources.length}</span></>
+                        : <>Windows <span>{windowSources.length}</span></>}
+                    </button>
+                  ))}
+                </div>
+                {[screenSources, windowSources].map((list, index) => {
+                  const kind = index ? 'window' : 'screen';
+                  return (
+                    <div key={kind} hidden={sourceKind !== kind}
+                      className={`vd-sources ${list.length === 1 ? 'vd-single' : ''}`}>
+                      {!list.length && (
+                        <p className="vd-tip">{loadingSources ? 'Finding sources…' :
+                          index ? 'No open windows found.' : 'No screens found. Check screen recording permissions.'}</p>
+                      )}
+                      {list.map(source => {
+                        const active = source.id === selectedSourceId;
+                        const SourceIcon = index ? AppWindow : Monitor;
+                        return (
+                          <button key={source.id} type="button" onClick={() => handleSelectSource(source)}
+                            className="vd-source" aria-pressed={active} disabled={switching} title={source.name}>
+                            <div className="vd-thumbnail">
+                              {source.thumbnail ? <img src={source.thumbnail} alt="" /> : <SourceIcon />}
+                              {active && <span className="vd-tick"><Check /></span>}
+                            </div>
+                            <div className="vd-source-name">
+                              <SourceIcon /><span>{source.name}</span>
+                              {source.bounds && <small>{source.bounds.width} × {source.bounds.height}</small>}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+                {selectedSource && selectedSource.kind !== sourceKind && (
+                  <p className="vd-tip">Selected · {selectedSource.name}</p>
+                )}
               </div>
-
-              <div className="space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                  <Monitor className="w-3.5 h-3.5" />
-                  {api.platform === 'win32' ? 'Screens (control supported)' : 'Screens (view only)'}
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {screenSources.map((src) => {
-                    const active = src.id === selectedSourceId;
-                    return (
-                      <button
-                        key={src.id}
-                        type="button"
-                        onClick={() => handleSelectSource(src)}
-                        className={`text-left rounded-xl border p-2 transition-all cursor-pointer ${
-                          active
-                            ? 'border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-200'
-                            : 'border-slate-200 hover:border-indigo-300 bg-white'
-                        }`}
-                      >
-                        <div className="aspect-video rounded-lg overflow-hidden bg-slate-900 mb-1.5">
-                          <img src={src.thumbnail} alt={src.name} className="w-full h-full object-cover" />
-                        </div>
-                        <div className="text-xs font-semibold text-slate-800 truncate">{src.name}</div>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="vd-surface vd-permissions">
+                <h2 className="vd-heading"><ShieldCheck /> Permissions</h2>
+                <PermissionSwitch icon={MousePointer2} label="Remote mouse and keyboard"
+                  description={!canControl ? 'This host only supports viewing.' :
+                    selectedSource?.kind === 'window' ? 'Windows are view only. Select a screen for control.' : ''}
+                  disabled={!canControl} checked={canControl && Boolean(hostInfo?.allowRemoteControl)}
+                  onChange={async next => {
+                    setHostInfo(await api.setRemoteControl(next));
+                    if (internetHostConnRef.current?.open) {
+                      internetHostConnRef.current.send({ type: 'host-control-state', allowRemoteControl: next });
+                    }
+                  }} />
+                <PermissionSwitch icon={FolderInput} label="Allow incoming files"
+                  checked={hostInfo?.allowFileTransfer !== false}
+                  onChange={async next => setHostInfo(await api.setFileTransfer(next))} />
+                <PermissionSwitch icon={UserCheck} label="Require connection approval"
+                  checked={hostInfo?.requireApproval !== false}
+                  onChange={async next => setHostInfo(await api.setRequireApproval(next))} />
               </div>
-
-              <div className="space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                  <AppWindow className="w-3.5 h-3.5" />
-                  Open Application Windows ({windowSources.length})
-                </div>
-                <div className="max-h-72 overflow-y-auto pr-1 grid grid-cols-2 gap-2.5">
-                  {windowSources.map((src) => {
-                    const active = src.id === selectedSourceId;
-                    return (
-                      <button
-                        key={src.id}
-                        type="button"
-                        onClick={() => handleSelectSource(src)}
-                        className={`text-left rounded-xl border p-2 transition-all cursor-pointer ${
-                          active
-                            ? 'border-indigo-600 bg-indigo-50/50 ring-2 ring-indigo-200'
-                            : 'border-slate-200 hover:border-indigo-300 bg-white'
-                        }`}
-                      >
-                        <div className="aspect-video rounded-lg overflow-hidden bg-slate-100 mb-1.5">
-                          <img src={src.thumbnail} alt={src.name} className="w-full h-full object-cover" />
-                        </div>
-                        <div className="text-xs font-medium text-slate-800 truncate" title={src.name}>
-                          {src.name}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            </div>
+            </aside>
           )}
         </div>
+        {isElectron && <p className="vd-footnote"><LockKeyhole /> Only share your ID and PIN with someone you trust. One viewer can connect at a time.</p>}
       </div>
 
       {/* File Transfer Modal */}

@@ -5,12 +5,10 @@ export const USE_CASES = [
     title: 'Pick up where you left off',
     description:
       'Open the apps already running on your Windows PC from a laptop, phone or browser.',
-    bullets: [
-      'Connect over the Internet with the host’s ID and PIN',
-      'Use a trusted host certificate on your LAN',
-      'View a chosen display or individual app window',
-      'Use your mouse and keyboard on a shared Windows display',
-      'Send a document to the host during the session',
+    steps: [
+      { view: 'screen', title: 'Choose the screen to share', body: 'On the host PC, open Screens and select a display. Leave VeloxDesk running.' },
+      { view: 'connect', title: 'Connect from another device', body: 'Enter the host’s nine-digit Internet ID and six-digit session PIN, then select Connect.' },
+      { view: 'accept', title: 'Confirm the request', body: 'On the host, check the viewer’s name, screen and permissions. Select Accept only if you recognize the request.' },
     ],
     image: './images/remote-work.jpg',
     badge: 'Desktop and browser viewers',
@@ -30,12 +28,10 @@ export const USE_CASES = [
     title: 'Walk someone through a fix',
     description:
       'See what the other person sees and talk through the next step in session chat.',
-    bullets: [
-      'Review each connection request on the host',
-      'Share just the app that needs attention',
-      'Grant control of a full Windows display when needed',
-      'Turn incoming file transfers on or off',
-      'End the session from the host or viewer',
+    steps: [
+      { view: 'credentials', title: 'Invite a trusted helper', body: 'Give your helper the Internet ID and session PIN privately. Keep connection approval on.' },
+      { view: 'accept', title: 'Check who is connecting', body: 'Review the name and requested access before you accept. Reject any unexpected request.' },
+      { view: 'chat', title: 'Explain the problem in Chat', body: 'For example, ask your helper how to share just one window. You can disconnect at any time.' },
     ],
     image: './images/remote-support.jpg',
     badge: 'Host approval · Session chat',
@@ -55,12 +51,10 @@ export const USE_CASES = [
     title: 'Check on a game download',
     description:
       'See whether a large update has finished on your gaming PC while you’re away from your desk.',
-    bullets: [
-      'View the launcher window from your phone',
-      'Check download progress and installation prompts',
-      'Use touch to click on a shared Windows display',
-      'Expand the viewer to full screen',
-      'Stream video up to 1080p at 30 fps',
+    steps: [
+      { view: 'screen', title: 'Select the gaming display', body: 'Open the launcher on your Windows PC. Choose its display under Screen sharing.' },
+      { view: 'launcher', title: 'Check the download', body: 'Connect from another device and open Downloads in the launcher. Here the update is 78% complete.' },
+      { view: 'end', title: 'Leave the download running', body: 'Select End session on the viewer. Leave the host PC awake so the download can finish.' },
     ],
     image: './images/remote-gaming.jpg',
     badge: 'Video up to 1080p · 30 fps',
@@ -80,12 +74,10 @@ export const USE_CASES = [
     title: 'Review a draft together',
     description:
       'Share the creative app you’re working in and collect feedback in the session chat.',
-    bullets: [
-      'Share a single app on Windows or macOS',
-      'Keep unrelated windows out of the shared view',
-      'Open the preview in a desktop or mobile viewer',
-      'Discuss edits alongside the live stream',
-      'Send the exported file to a supported viewer',
+    steps: [
+      { view: 'window', title: 'Pick the design window', body: 'Under Screen sharing, open Windows and select the poster. Only that window is shared, in view-only mode.' },
+      { view: 'chat', title: 'Talk through the changes', body: 'After your reviewer connects, open Chat to confirm they can see the poster and ask for feedback.' },
+      { view: 'drop', title: 'Send the final artwork', body: 'Open File transfer and send the exported PDF to a desktop or browser viewer for a closer look.' },
     ],
     image: './images/design-creative.jpg',
     badge: 'Window sharing · View only',
@@ -105,12 +97,10 @@ export const USE_CASES = [
     title: 'Control a Windows PC from your phone',
     description:
       'Use your phone to click, type and send files to a Windows PC. You can also view a Mac screen.',
-    bullets: [
-      'Join from the Android or iOS app',
-      'Connect using an Internet ID and session PIN',
-      'Tap to click on a shared Windows display',
-      'Use right-click mode and the on-screen keyboard',
-      'Send files from your phone to the host',
+    steps: [
+      { view: 'control', title: 'Enable control on Windows', body: 'Select a full display and turn on Remote mouse and keyboard. Individual windows and Macs are view only.' },
+      { view: 'phone', title: 'Connect on your phone', body: 'Enter the host’s Internet ID and PIN. Tap Connect and wait for the host to approve.' },
+      { view: 'keyboard', title: 'Click and type', body: 'Tap the display to click. Choose Keys, type “Weekly report” in the text field and tap Send.' },
     ],
     image: './images/mobile-access.jpg',
     badge: 'Android and iOS viewers',
@@ -130,12 +120,10 @@ export const USE_CASES = [
     title: 'Send a file during a session',
     description:
       'Choose files or drop them into the transfer panel. The receiving device and connection determine the size limit.',
-    bullets: [
-      'Desktop apps on LAN receive up to 4 GiB per file',
-      'Internet sessions support up to 512 MiB per file',
-      'Browser viewers receive up to 512 MiB per file',
-      'Android and iOS apps can only send files',
-      'Track progress or cancel a transfer',
+    steps: [
+      { view: 'transfer', title: 'Open File transfer', body: 'Start a session, then select File transfer in the toolbar. Check the recipient before sending.' },
+      { view: 'drop', title: 'Choose your file', body: 'Drop your PDF into the box or select browse files. The panel shows the size limit for this connection.' },
+      { view: 'queue', title: 'Check the result', body: 'Follow the progress bar until you see Sent successfully. Use the × beside an active transfer to cancel it.' },
     ],
     image: './images/file-transfer.jpg',
     badge: 'File queue · Progress tracking',
