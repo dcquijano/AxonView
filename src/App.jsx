@@ -26,6 +26,7 @@ export default function App() {
         activeView={activeView}
         onChangeView={setActiveView}
         onOpenDownload={(os) => setDownloadPlatform(os)}
+        isApp={isElectron || isNativeMobile}
       />
 
       <main className="flex-1">

@@ -49,7 +49,7 @@ function ThemePicker() {
   );
 }
 
-export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
+export default function Navbar({ activeView, onChangeView, onOpenDownload, isApp = false }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const navLinks = [
@@ -85,34 +85,36 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
           </span>
         </a>
 
-        {/* Mode Switcher: Remote Session vs Product Overview */}
-        <div className="hidden md:flex items-center bg-slate-100 p-1 rounded-xl">
-          <button
-            type="button"
-            onClick={() => onChangeView('remote')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeView === 'remote'
-                ? 'bg-white text-indigo-600 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            Remote Desktop
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeView('overview')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeView === 'overview'
-                ? 'bg-white text-indigo-600 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Product Overview
-          </button>
-        </div>
+        {/* Mode Switcher: Remote Session vs Product Overview (website only) */}
+        {!isApp && (
+          <div className="hidden md:flex items-center bg-slate-100 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => onChangeView('remote')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                activeView === 'remote'
+                  ? 'bg-white text-indigo-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              Remote Desktop
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeView('overview')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                activeView === 'overview'
+                  ? 'bg-white text-indigo-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Product Overview
+            </button>
+          </div>
+        )}
 
-        {activeView === 'overview' && (
+        {!isApp && activeView === 'overview' && (
           <nav className="hidden xl:flex items-center gap-6 text-sm font-medium text-slate-600">
             {navLinks.map((link) => (
               <a
@@ -128,27 +130,31 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload }) {
 
         <div className="flex items-center gap-1 sm:gap-3">
           <ThemePicker />
-          <button
-            type="button"
-            onClick={() => onOpenDownload(detectPlatform())}
-            className="hidden md:inline-flex items-center gap-2 text-sm font-semibold text-white bg-[#f43e63] hover:bg-[#e12d52] px-4 py-2 rounded-lg shadow-sm shadow-rose-200 transition-all cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            Installer
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileOpen(!mobileOpen)}
-            className="md:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
-            aria-label="Toggle menu"
-            aria-expanded={mobileOpen}
-          >
-            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
+          {!isApp && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenDownload(detectPlatform())}
+                className="hidden md:inline-flex items-center gap-2 text-sm font-semibold text-white bg-[#f43e63] hover:bg-[#e12d52] px-4 py-2 rounded-lg shadow-sm shadow-rose-200 transition-all cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                Installer
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileOpen(!mobileOpen)}
+                className="md:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+                aria-label="Toggle menu"
+                aria-expanded={mobileOpen}
+              >
+                {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {mobileOpen && (
+      {!isApp && mobileOpen && (
         <div className="md:hidden border-t border-slate-100 bg-white px-4 py-4 space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <button
