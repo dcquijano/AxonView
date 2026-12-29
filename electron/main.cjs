@@ -117,8 +117,16 @@ function showDesktopNotification(title, body) {
 
 function updateTrayMenu() {
   if (!tray) return;
+  const visible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
   const menu = Menu.buildFromTemplate([
-    { label: 'Show VeloxDesk', click: restoreMainWindow },
+    visible
+      ? {
+          label: 'Hide to Tray',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+          },
+        }
+      : { label: 'Show VeloxDesk', click: restoreMainWindow },
     { type: 'separator' },
     ...(process.platform === 'win32'
       ? [{
@@ -150,10 +158,21 @@ function updateTrayMenu() {
 function createSystemTray() {
   if (tray) return;
   try {
-    const img = nativeImage.createFromPath(path.join(__dirname, '../build/icon.png'));
-    const icon = img.isEmpty() ? img : img.resize({ width: 16, height: 16 });
+    const iconFile = process.platform === 'win32' ? '../build/icon.ico' : '../build/icon.png';
+    const img = nativeImage.createFromPath(path.join(__dirname, iconFile));
+    const icon =
+      process.platform === 'win32' || img.isEmpty()
+        ? img
+        : img.resize({ width: 16, height: 16 });
     tray = new Tray(icon);
     tray.setToolTip('VeloxDesk — Running in background');
+    tray.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+        mainWindow.hide();
+      } else {
+        restoreMainWindow();
+      }
+    });
     tray.on('double-click', restoreMainWindow);
     updateTrayMenu();
   } catch {
@@ -1117,6 +1136,8 @@ function createWindow() {
   mainWindow.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) clearSessions();
   });
+  mainWindow.on('show', updateTrayMenu);
+  mainWindow.on('hide', updateTrayMenu);
   // Keep host running in system tray when closing window; quit via tray menu.
   mainWindow.on('close', (event) => {
     if (!isQuitting && tray) {
