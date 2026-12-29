@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import SiteDialog from './SiteDialog';
 import {
   X,
   CheckCircle2,
@@ -23,18 +24,9 @@ import {
 import { PlatformLogo } from './PlatformLogos';
 
 export function LearnMoreModal({ useCase, onClose, onDownload }) {
-  if (!useCase) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-lg max-h-[90dvh] rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-y-auto"
-        role="dialog" aria-modal="true" aria-label={useCase.label}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <SiteDialog label={useCase.label} onDismiss={onClose}>
+      <div className="max-h-[90dvh] rounded-2xl bg-white border border-slate-200 overflow-y-auto">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
             {useCase.label}
@@ -87,46 +79,32 @@ export function LearnMoreModal({ useCase, onClose, onDownload }) {
           </div>
         </div>
       </div>
-    </div>
+    </SiteDialog>
   );
 }
 
 export function DownloadModal({ platform, onClose }) {
-  const [selectedPlatform, setSelectedPlatform] = useState(platform || 'Windows');
-  const [copied, setCopied] = useState(false);
+  const [selectedPlatform, setSelectedPlatform] = useState(platform);
+  const [copyStatus, setCopyStatus] = useState('');
   const { loading, manifest, error, reload } = useDownloadManifest();
-
-  useEffect(() => {
-    if (platform) {
-      setSelectedPlatform(platform);
-      setCopied(false);
-      reload();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platform]);
-
-  if (!platform) return null;
 
   const meta = PLATFORMS[selectedPlatform] || PLATFORMS.Windows;
   const entry = manifest?.platforms?.[selectedPlatform];
   const available = Boolean(entry?.available);
   const version = available && entry.version;
 
-  const copyCommand = () => {
-    navigator.clipboard?.writeText(meta.buildCommand);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(meta.buildCommand);
+      setCopyStatus('Copied');
+    } catch {
+      setCopyStatus('Select the command and copy it manually.');
+    }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <SiteDialog label="Download VeloxDesk" onDismiss={onClose}>
+      <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden max-h-[92dvh] flex flex-col">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
           <h3 className="text-base font-bold text-slate-900">Download VeloxDesk</h3>
           <button
@@ -148,9 +126,10 @@ export function DownloadModal({ platform, onClose }) {
                 <button
                   key={os}
                   type="button"
+                  aria-pressed={selectedPlatform === os}
                   onClick={() => {
                     setSelectedPlatform(os);
-                    setCopied(false);
+                    setCopyStatus('');
                   }}
                   className={`relative inline-flex min-w-0 items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     selectedPlatform === os
@@ -174,7 +153,7 @@ export function DownloadModal({ platform, onClose }) {
               <PlatformLogo platform={selectedPlatform} className="w-7 h-7" />
             </div>
             <div className="flex-1 min-w-0 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-slate-900">
                 {version && `v${version} · `}{meta.fileType}
               </div>
@@ -220,10 +199,11 @@ export function DownloadModal({ platform, onClose }) {
               <a
                 href={entry.url}
                 download={entry.fileName}
-                className="w-full inline-flex items-center justify-center gap-2 bg-[#f43e63] hover:bg-[#e12d52] text-white font-semibold py-3 rounded-lg shadow-sm transition-all"
+                className="w-full inline-flex items-center justify-center gap-2 bg-[#f43e63] hover:bg-[#e12d52] text-white font-semibold px-3 py-3 rounded-lg shadow-sm transition-all"
               >
                 <Download className="w-4 h-4" />
-                Download for {selectedPlatform} ({formatBytes(entry.size)})
+                Download for {selectedPlatform}
+                <span className="hidden sm:inline">({formatBytes(entry.size)})</span>
               </a>
 
               <div className="space-y-2">
@@ -285,13 +265,14 @@ export function DownloadModal({ platform, onClose }) {
                       className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
                       title="Copy command"
                     >
-                      {copied ? (
+                      {copyStatus === 'Copied' ? (
                         <Check className="w-4 h-4 text-emerald-600" />
                       ) : (
                         <Copy className="w-4 h-4" />
                       )}
                     </button>
                   </div>
+                  <p role="status" className="text-xs text-slate-700 empty:hidden">{copyStatus}</p>
                   <p className="text-[11px] text-slate-500">
                     Run this command in the VeloxDesk project folder after installing the build tools.
                   </p>
@@ -316,6 +297,6 @@ export function DownloadModal({ platform, onClose }) {
           </div>
         </div>
       </div>
-    </div>
+    </SiteDialog>
   );
 }

@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import SiteDialog from './SiteDialog';
 import { ChevronLeft, ChevronRight, Maximize2, Monitor, Smartphone, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { DEVICE_PREVIEWS, PREVIEWS, previewUrl } from '../data/previews';
 import '../previews.css';
@@ -22,24 +23,11 @@ function Detail({ id, rect, highlight }) {
 }
 
 function ScreenshotDialog({ id, onDismiss }) {
-  const ref = useRef(null);
   const [zoom, setZoom] = useState(false);
   const preview = PREVIEWS[id];
 
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog.showModal();
-    const original = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = original;
-      dialog.close();
-    };
-  }, []);
-
   return (
-    <dialog ref={ref} className="tour-dialog" aria-label={preview.title}
-      onCancel={onDismiss} onClick={e => { if (e.target === e.currentTarget) onDismiss(); }}>
+    <SiteDialog className="tour-dialog" label={preview.title} onDismiss={onDismiss}>
       <div className="tour-dialog-content">
         <div className="tour-bar">
           <strong>{preview.title}</strong>
@@ -52,7 +40,7 @@ function ScreenshotDialog({ id, onDismiss }) {
           <img src={previewUrl(id)} alt={preview.alt} />
         </div>
       </div>
-    </dialog>
+    </SiteDialog>
   );
 }
 

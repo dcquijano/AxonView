@@ -38,17 +38,21 @@ export default function App() {
         )}
       </main>
 
-      {!isApp && <Footer />}
+      {activeView === 'overview' && <Footer />}
 
-      <LearnMoreModal
-        useCase={selectedUseCase}
-        onClose={() => setSelectedUseCase(null)}
-        onDownload={(os) => setDownloadPlatform(os)}
-      />
-      <DownloadModal
-        platform={downloadPlatform}
-        onClose={() => setDownloadPlatform(null)}
-      />
+      {selectedUseCase && (
+        <LearnMoreModal
+          useCase={selectedUseCase}
+          onClose={() => setSelectedUseCase(null)}
+          onDownload={setDownloadPlatform}
+        />
+      )}
+      {downloadPlatform && (
+        <DownloadModal
+          platform={downloadPlatform}
+          onClose={() => setDownloadPlatform(null)}
+        />
+      )}
     </div>
   );
 }
