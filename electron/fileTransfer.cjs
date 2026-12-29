@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * File transfer over the existing authenticated VeloxDesk WebSocket link.
+ * File transfer over the existing authenticated AxonView WebSocket link.
  *
  * Protocol (JSON messages, file data is base64 in "file-chunk"):
  *   sender   -> file-offer    { id, name, size }

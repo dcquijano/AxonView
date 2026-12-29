@@ -14,12 +14,12 @@ import { compareVersions, identifyInstaller } from './src/lib/releaseAssets.js';
 const PLATFORM_SOURCES = {
   Windows: {
     dirs: ['release'],
-    publicName: (v) => `VeloxDesk-Setup-${v}.exe`,
+    publicName: (v) => `AxonView-Setup-${v}.exe`,
     mime: 'application/vnd.microsoft.portable-executable',
   },
   macOS: {
     dirs: ['release'],
-    publicName: (v) => `VeloxDesk-${v}.dmg`,
+    publicName: (v) => `AxonView-${v}.dmg`,
     mime: 'application/x-apple-diskimage',
   },
   Android: {
@@ -27,12 +27,12 @@ const PLATFORM_SOURCES = {
       'android/app/build/outputs/apk/release',
       'release',
     ],
-    publicName: (v) => `VeloxDesk-${v}.apk`,
+    publicName: (v) => `AxonView-${v}.apk`,
     mime: 'application/vnd.android.package-archive',
   },
   iOS: {
     dirs: ['release', 'ios/App/build'],
-    publicName: (v) => `VeloxDesk-${v}.ipa`,
+    publicName: (v) => `AxonView-${v}.ipa`,
     mime: 'application/octet-stream',
   },
 };

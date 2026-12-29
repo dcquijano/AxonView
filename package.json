@@ -1,8 +1,8 @@
 {
-  "name": "veloxdesk",
+  "name": "axonview",
   "private": true,
-  "version": "1.3.8",
-  "description": "Fast, Secure & High-Performance Remote Desktop",
+  "version": "2.0.0",
+  "description": "AxonView Remote Desktop — remote desktop and screen sharing",
   "author": {
     "name": "Darius Q. Cumpio"
   },
@@ -46,13 +46,13 @@
   },
   "build": {
     "appId": "com.veloxdesk.app",
-    "productName": "VeloxDesk",
+    "productName": "AxonView",
     "copyright": "Copyright © 2026 Darius Q. Cumpio",
     "publish": [
       {
         "provider": "github",
         "owner": "dcquijano",
-        "repo": "VeloxDesk"
+        "repo": "AxonView"
       }
     ],
     "directories": {
@@ -97,8 +97,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false,
-      "uninstallDisplayName": "VeloxDesk",
-      "shortcutName": "VeloxDesk",
+      "uninstallDisplayName": "AxonView Remote Desktop",
+      "shortcutName": "AxonView",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",

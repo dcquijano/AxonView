@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">VeloxDesk</string>
-    <string name="title_activity_main">VeloxDesk</string>
+    <string name="app_name">AxonView</string>
+    <string name="title_activity_main">AxonView</string>
     <string name="package_name">com.veloxdesk.app</string>
     <string name="custom_url_scheme">com.veloxdesk.app</string>
 </resources>

@@ -34,7 +34,7 @@ export default function UseCasesSection({ onLearnMore }) {
     <section id="use-cases" className="tour-guides scroll-mt-16 py-12 sm:py-16 bg-white">
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
         <h2 className="text-center text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900">
-          Ways to use <span className="gradient-text-brand">VeloxDesk</span>
+          Ways to use <span className="gradient-text-brand">AxonView</span>
         </h2>
         <p className="text-center mt-3 text-sm sm:text-base text-slate-600">
           Choose a guide, then select a step to see it in the app.

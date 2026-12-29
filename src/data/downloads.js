@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { compareVersions, identifyInstaller } from '../lib/releaseAssets.js';
 
-export const GITHUB_REPO = 'dcquijano/VeloxDesk';
+export const GITHUB_REPO = 'dcquijano/AxonView';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const GITHUB_ACTIONS_URL = `https://github.com/${GITHUB_REPO}/actions`;
 export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100`;
@@ -19,7 +19,7 @@ export const PLATFORMS = {
       'LAN requires a TLS certificate trusted by the viewing device.',
     ],
     buildCommand: 'npm.cmd run electron:build',
-    buildNote: 'Run on Windows to produce release\\VeloxDesk-Setup-<version>.exe, or download from GitHub Releases.',
+    buildNote: 'Run on Windows to produce release\\AxonView-Setup-<version>.exe, or download from GitHub Releases.',
     githubHosted: true,
   },
   macOS: {
@@ -28,7 +28,7 @@ export const PLATFORMS = {
     role: 'Viewer + screen sharing',
     installSteps: [
       'Current macOS builds are not notarized. Verify the source before installing.',
-      'Open the .dmg and drag VeloxDesk into Applications.',
+      'Open the .dmg and drag AxonView into Applications.',
       'Grant Screen Recording permission in System Settings → Privacy & Security.',
     ],
     buildCommand: 'npm run electron:build:mac',
@@ -98,10 +98,10 @@ function extractVersion(name, fallback) {
 
 function emptyPlatforms(version = APP_VERSION) {
   return {
-    Windows: { available: false, fileName: `VeloxDesk-Setup-${version}.exe`, version },
-    macOS: { available: false, fileName: `VeloxDesk-${version}.dmg`, version },
-    Android: { available: false, fileName: `VeloxDesk-${version}.apk`, version },
-    iOS: { available: false, fileName: `VeloxDesk-${version}.ipa`, version },
+    Windows: { available: false, fileName: `AxonView-Setup-${version}.exe`, version },
+    macOS: { available: false, fileName: `AxonView-${version}.dmg`, version },
+    Android: { available: false, fileName: `AxonView-${version}.apk`, version },
+    iOS: { available: false, fileName: `AxonView-${version}.ipa`, version },
   };
 }
 

@@ -104,7 +104,7 @@ function showDesktopNotification(title, body) {
   try {
     if (!Notification.isSupported()) return;
     const note = new Notification({
-      title: String(title || 'VeloxDesk').slice(0, 80),
+      title: String(title || 'AxonView').slice(0, 80),
       body: String(body || '').slice(0, 200),
       icon: path.join(__dirname, '../build/icon.png'),
     });
@@ -126,7 +126,7 @@ function updateTrayMenu() {
             if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
           },
         }
-      : { label: 'Show VeloxDesk', click: restoreMainWindow },
+      : { label: 'Show AxonView', click: restoreMainWindow },
     { type: 'separator' },
     ...(process.platform === 'win32'
       ? [{
@@ -145,7 +145,7 @@ function updateTrayMenu() {
       : []),
     { type: 'separator' },
     {
-      label: 'Quit VeloxDesk',
+      label: 'Quit AxonView',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -165,7 +165,7 @@ function createSystemTray() {
         ? img
         : img.resize({ width: 16, height: 16 });
     tray = new Tray(icon);
-    tray.setToolTip('VeloxDesk — Running in background');
+    tray.setToolTip('AxonView — Running in background');
     tray.on('click', () => {
       if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
         mainWindow.hide();
@@ -207,7 +207,7 @@ const appUpdater = new AppUpdater((payload) => notifyRenderer('updater:status', 
 let viewerClientWs = null;
 
 // File transfer: received files always go to a dedicated folder, never elsewhere.
-const getReceiveDir = () => path.join(app.getPath('downloads'), 'VeloxDesk Received');
+const getReceiveDir = () => path.join(app.getPath('downloads'), 'AxonView Received');
 
 function socketSender(getSocket) {
   return (msg) => {
@@ -430,7 +430,7 @@ async function startHostServer(port = DEFAULT_PORT) {
         res.end(
           JSON.stringify({
             ok: true,
-            app: 'VeloxDesk',
+            app: 'AxonView',
             host: os.hostname(),
             port: hostPort,
             version: app.getVersion(),
@@ -684,7 +684,7 @@ function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
         }
         resolve({
           ok: false,
-          error: `Connection timed out reaching ${targetHost}:${targetPort}. Ensure both devices are on the same Wi-Fi (no Guest/AP isolation) and Windows Firewall allows VeloxDesk.`,
+          error: `Connection timed out reaching ${targetHost}:${targetPort}. Ensure both devices are on the same Wi-Fi (no Guest/AP isolation) and Windows Firewall allows AxonView.`,
         });
       }
     }, 6000);
@@ -839,7 +839,7 @@ function registerIpcHandlers() {
     if (!identity) return { error: 'LAN certificate unavailable.' };
     const choice = await dialog.showSaveDialog(mainWindow, {
       title: 'Save this PC’s public LAN certificate',
-      defaultPath: 'VeloxDesk-' + os.hostname() + '.crt',
+      defaultPath: 'AxonView-' + os.hostname() + '.crt',
       filters: [{ name: 'Public certificate', extensions: ['crt'] }],
     });
     if (choice.canceled) return {};
@@ -1152,7 +1152,7 @@ function createWindow() {
     height: 860,
     minWidth: 980,
     minHeight: 680,
-    title: 'VeloxDesk — Remote desktop and screen sharing',
+    title: 'AxonView Remote Desktop — Screen sharing',
     backgroundColor: '#ffffff',
     autoHideMenuBar: true,
     icon: path.join(__dirname, '../build/icon.png'),
@@ -1189,7 +1189,7 @@ function createWindow() {
     if (!isQuitting && tray) {
       event.preventDefault();
       mainWindow.hide();
-      showDesktopNotification('VeloxDesk is still running', 'Click the tray icon to reopen or quit VeloxDesk.');
+      showDesktopNotification('AxonView is still running', 'Click the tray icon to reopen or quit AxonView.');
     }
   });
   mainWindow.on('closed', clearSessions);

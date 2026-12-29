@@ -6,7 +6,7 @@ export const USE_CASES = [
     description:
       'Open the apps already running on your Windows PC from a laptop, phone or browser.',
     steps: [
-      { view: 'screen', title: 'Choose the screen to share', body: 'On the host PC, open Screens and select a display. Leave VeloxDesk running.' },
+      { view: 'screen', title: 'Choose the screen to share', body: 'On the host PC, open Screens and select a display. Leave AxonView running.' },
       { view: 'connect', title: 'Connect from another device', body: 'Enter the host’s nine-digit Internet ID and six-digit session PIN, then select Connect.' },
       { view: 'accept', title: 'Confirm the request', body: 'On the host, check the viewer’s name, screen and permissions. Select Accept only if you recognize the request.' },
     ],
@@ -14,7 +14,7 @@ export const USE_CASES = [
     badge: 'Desktop and browser viewers',
     learnMoreDetails: {
       summary:
-        'Keep the host awake with VeloxDesk running. Choose the screen you want to share before connecting.',
+        'Keep the host awake with AxonView running. Choose the screen you want to share before connecting.',
       highlights: [
         'For Internet access, enter the nine-digit ID and six-digit session PIN from the host.',
         'By default, someone at the host must approve your request.',
@@ -37,7 +37,7 @@ export const USE_CASES = [
     badge: 'Host approval · Session chat',
     learnMoreDetails: {
       summary:
-        'Ask the person you’re helping to open VeloxDesk on their computer and choose a screen or window.',
+        'Ask the person you’re helping to open AxonView on their computer and choose a screen or window.',
       highlights: [
         'Have them share the ID and PIN privately and confirm your request.',
         'Use chat to explain what you’re doing, especially before changing settings.',
@@ -60,7 +60,7 @@ export const USE_CASES = [
     badge: 'Video up to 1080p · 30 fps',
     learnMoreDetails: {
       summary:
-        'VeloxDesk can show a launcher or desktop. Actual frame rate and responsiveness depend on the devices and network.',
+        'AxonView can show a launcher or desktop. Actual frame rate and responsiveness depend on the devices and network.',
       highlights: [
         'Select the launcher window for a view-only progress check.',
         'To interact with the launcher, share the Windows display and allow remote input.',
@@ -106,7 +106,7 @@ export const USE_CASES = [
     badge: 'Android and iOS viewers',
     learnMoreDetails: {
       summary:
-        'Start VeloxDesk on the host computer. Choose a Windows display and allow remote input to enable touch control.',
+        'Start AxonView on the host computer. Choose a Windows display and allow remote input to enable touch control.',
       highlights: [
         'Enter the host’s Internet ID and PIN on your phone, then wait for approval.',
         'Use the keyboard toolbar for keys such as Escape and Backspace.',
@@ -131,7 +131,7 @@ export const USE_CASES = [
       summary:
         'Check the destination and size limit in the transfer panel before choosing a file.',
       highlights: [
-        'On LAN, desktop apps save incoming files in the VeloxDesk Received folder under Downloads.',
+        'On LAN, desktop apps save incoming files in the AxonView Received folder under Downloads.',
         'Browser viewers and desktop Internet sessions start a download when the file arrives.',
         'Turn off incoming file transfers on a desktop to decline new offers.',
       ],

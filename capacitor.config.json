@@ -1,6 +1,6 @@
 {
   "appId": "com.veloxdesk.app",
-  "appName": "VeloxDesk",
+  "appName": "AxonView",
   "webDir": "dist",
   "server": {
     "androidScheme": "https",

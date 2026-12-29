@@ -103,10 +103,10 @@ export function DownloadModal({ platform, onClose }) {
   };
 
   return (
-    <SiteDialog label="Download VeloxDesk" onDismiss={onClose}>
+    <SiteDialog label="Download AxonView" onDismiss={onClose}>
       <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden max-h-[92dvh] flex flex-col">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
-          <h3 className="text-base font-bold text-slate-900">Download VeloxDesk</h3>
+          <h3 className="text-base font-bold text-slate-900">Download AxonView</h3>
           <button
             type="button"
             onClick={onClose}
@@ -274,7 +274,7 @@ export function DownloadModal({ platform, onClose }) {
                   </div>
                   <p role="status" className="text-xs text-slate-700 empty:hidden">{copyStatus}</p>
                   <p className="text-[11px] text-slate-500">
-                    Run this command in the VeloxDesk project folder after installing the build tools.
+                    Run this command in the AxonView project folder after installing the build tools.
                   </p>
                 </div>
               )}

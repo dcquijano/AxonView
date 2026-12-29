@@ -30,8 +30,8 @@ export async function checkGitHubUpdate(currentVersion, platform = Capacitor.get
         fileName: entry?.fileName || '',
         releaseUrl: manifest.releaseUrl,
         message: installerPlatform
-          ? `VeloxDesk v${availableVersion} for ${installerPlatform} is available. You have v${version}.`
-          : `VeloxDesk v${availableVersion} is available. This web viewer is v${version}.`,
+          ? `AxonView v${availableVersion} for ${installerPlatform} is available. You have v${version}.`
+          : `AxonView v${availableVersion} is available. This web viewer is v${version}.`,
       };
     }
 
@@ -42,7 +42,7 @@ export async function checkGitHubUpdate(currentVersion, platform = Capacitor.get
       latestVersion: availableVersion,
       message: pending
         ? `The ${installerPlatform} installer for v${manifest.version} isn’t ready yet.`
-        : `VeloxDesk v${version} is up to date.`,
+        : `AxonView v${version} is up to date.`,
     };
   } catch (error) {
     return {

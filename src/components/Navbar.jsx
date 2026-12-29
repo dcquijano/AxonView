@@ -78,7 +78,7 @@ export default function Navbar({ activeView, onChangeView, onOpenDownload, isApp
             </svg>
           </div>
           <span className="text-lg font-bold tracking-tight text-slate-900">
-            Velox<span className="gradient-text-brand">Desk</span>
+            Axon<span className="gradient-text-brand">View</span>
           </span>
           <span className="hidden min-[390px]:inline text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200/80">
             v{APP_VERSION}

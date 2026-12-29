@@ -1,5 +1,5 @@
 /**
- * Helpers for VeloxDesk Internet Mode (no same Wi-Fi required).
+ * Helpers for AxonView Internet Mode (no same Wi-Fi required).
  * Uses PeerJS signaling (WSS port 443) + public STUN servers (with optional user TURN relay)
  * to establish an encrypted WebRTC DataChannel & MediaStream across different networks
  * (e.g. phone on 4G/5G mobile data connecting to a PC on home/office Ethernet).

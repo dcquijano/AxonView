@@ -78,7 +78,7 @@ export function PreviewGallery() {
   const move = direction => setId(slides[(index + direction + slides.length) % slides.length]);
 
   return (
-    <section aria-label="VeloxDesk app previews" className="tour-frame tour-gallery">
+    <section aria-label="AxonView app previews" className="tour-frame tour-gallery">
       <div className="tour-bar">
         <div className="tour-toggle" role="group" aria-label="Preview device">
           {Object.keys(DEVICE_PREVIEWS).map(name => (

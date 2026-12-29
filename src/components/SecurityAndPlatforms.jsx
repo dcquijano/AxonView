@@ -152,7 +152,7 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
             <div className="rounded-[22px] bg-gradient-to-br from-slate-950 via-[#141736] to-slate-900 px-4 py-8 sm:px-12 sm:py-14 text-white grid lg:grid-cols-12 gap-6 sm:gap-8 items-center">
               <div className="lg:col-span-6 min-w-0 space-y-4">
                 <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">
-                  Get VeloxDesk for your device
+                  Get AxonView for your device
                 </h2>
                 <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-lg">
                   Install the desktop app on the computer you want to share.

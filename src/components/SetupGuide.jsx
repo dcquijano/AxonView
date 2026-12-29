@@ -7,11 +7,11 @@ import SiteDialog from './SiteDialog';
 const SEEN = 'veloxdesk.setup.v1';
 const share = [
   ['screen', 'Choose what to share', 'Select a display under Screens or one app under Windows. Only a full Windows display supports remote control.'],
-  ['credentials', 'Invite someone you trust', 'Give the viewer your Internet ID and PIN privately. Keep VeloxDesk open. Use Generate new PIN after the session to replace the shared PIN.'],
+  ['credentials', 'Invite someone you trust', 'Give the viewer your Internet ID and PIN privately. Keep AxonView open. Use Generate new PIN after the session to replace the shared PIN.'],
   ['accept', 'Review the request', 'With approval enabled, check the viewer, display and permissions before you accept. Reject unexpected requests.'],
 ];
 const connect = [
-  ['credentials', 'Get the ID and PIN', 'Ask the person at the host computer to open VeloxDesk and share their nine-digit Internet ID and six-digit PIN privately.'],
+  ['credentials', 'Get the ID and PIN', 'Ask the person at the host computer to open AxonView and share their nine-digit Internet ID and six-digit PIN privately.'],
   ['connect', 'Enter the details', 'Choose Internet ID, fill in both fields and select Connect. For LAN IP, use the host address, port and a trusted host certificate instead of the ID.'],
   ['accept', 'Wait for approval', 'The host normally approves the request. Once the screen appears, open Details beneath it to check the connection. Select End session when finished.'],
 ];
@@ -40,7 +40,7 @@ export default function SetupGuide({ host, mobile, open, onOpen, onClose, onFini
       <aside className="vd-welcome vd-surface" aria-label="Getting started">
         <BookOpen />
         <div>
-          <strong>New to VeloxDesk?</strong>
+          <strong>New to AxonView?</strong>
           <p>{host ? 'Learn how to share this PC or connect to another one.' : 'See how to connect to a computer in three steps.'}</p>
         </div>
         <button type="button" className="vd-start" onClick={onOpen}>Start guide <ArrowRight /></button>

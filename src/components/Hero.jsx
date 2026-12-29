@@ -35,7 +35,7 @@ export default function Hero({ onOpenDownload }) {
               onClick={() => onOpenDownload(detectPlatform())}
               className="inline-flex items-center gap-2 bg-[#f43e63] hover:bg-[#e12d52] text-white font-semibold px-4 sm:px-6 text-sm sm:text-base py-3.5 rounded-lg shadow-md shadow-rose-200/70 transition-all cursor-pointer"
             >
-              Get VeloxDesk
+              Get AxonView
               <ArrowRight className="w-4 h-4" />
             </button>
 

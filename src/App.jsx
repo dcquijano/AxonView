@@ -13,7 +13,7 @@ const RemoteDesktopWorkspace = lazy(() => import('./components/RemoteDesktopWork
   default: () => (
     <div role="alert" className="p-6 text-center">
       Could not load Remote Desktop.{' '}
-      <button type="button" className="underline" onClick={() => window.location.reload()}>Reload VeloxDesk</button>
+      <button type="button" className="underline" onClick={() => window.location.reload()}>Reload AxonView</button>
     </div>
   ),
 })));

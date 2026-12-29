@@ -104,6 +104,7 @@ test('Origin validation allows app/native origins and blocks untrusted web origi
   assert.equal(isAllowedOrigin('file://'), true);
   assert.equal(isAllowedOrigin('https://localhost:5173'), true);
   assert.equal(isAllowedOrigin('capacitor://localhost'), true);
+  assert.equal(isAllowedOrigin('https://axonview.vercel.app'), true);
   assert.equal(isAllowedOrigin('https://veloxdesk.vercel.app'), true);
   assert.equal(isAllowedOrigin('https://192.168.1.45:47890'), true);
   assert.equal(isAllowedOrigin('https://evil.example'), false);

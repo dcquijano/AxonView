@@ -1,6 +1,6 @@
-# VeloxDesk
+# AxonView Remote Desktop
 
-Remote desktop and screen sharing by Darius Q. Cumpio. VeloxDesk supports one incoming viewer at a time across Internet and LAN modes.
+Remote desktop and screen sharing by Darius Q. Cumpio. AxonView Remote Desktop supports one incoming viewer at a time across Internet and LAN modes.
 
 ## Start a session
 
@@ -52,7 +52,7 @@ On your phone, check that **Control on** appears above the live video. Tap direc
 
 | Receiver | Maximum per file | Destination |
 | --- | --- | --- |
-| Desktop using LAN | 4 GiB | Downloads / VeloxDesk Received |
+| Desktop using LAN | 4 GiB | Downloads / AxonView Received |
 | Desktop using Internet ID | 512 MiB | App download |
 | Browser | 512 MiB | Browser download |
 | Android or iOS app | Send only | Incoming transfers unavailable |

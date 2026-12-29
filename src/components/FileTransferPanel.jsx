@@ -118,7 +118,7 @@ function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads }) {
               ? t.direction === 'send'
                 ? 'Sent successfully'
                 : t.path
-                ? 'Saved to VeloxDesk Received'
+                ? 'Saved to AxonView Received'
                 : 'Download requested. Check your downloads.'
               : `${STATUS_LABEL[t.status]}${t.error ? `: ${t.error}` : ''}`}
           </span>
@@ -173,7 +173,7 @@ export default function FileTransferPanel({
     : !activeTarget && isElectron
     ? 'Receive up to 4 GiB per file on LAN or 512 MiB over the Internet.'
     : receivesOnDisk
-    ? 'Receive up to 4 GiB per file in Downloads\\VeloxDesk Received.'
+    ? 'Receive up to 4 GiB per file in Downloads\\AxonView Received.'
     : 'Incoming files up to 512 MiB open as downloads.';
   const hasFinished = transfers.some(
     (t) => !['queued', 'pending', 'active'].includes(t.status)

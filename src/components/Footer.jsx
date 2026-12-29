@@ -22,7 +22,7 @@ export default function Footer() {
       <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-500">
           <div className="flex items-center gap-2 text-center sm:text-left">
-            <span className="font-semibold text-slate-800">VeloxDesk</span>
+            <span className="font-semibold text-slate-800">AxonView Remote Desktop</span>
             <span>·</span>
             <span>Remote desktop and screen sharing</span>
           </div>
@@ -43,7 +43,7 @@ export default function Footer() {
         </div>
 
         <div className="pt-5 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <span>© {new Date().getFullYear()} VeloxDesk. All rights reserved.</span>
+          <span>© {new Date().getFullYear()} AxonView Remote Desktop. All rights reserved.</span>
 
           <div className="flex flex-wrap items-center justify-center gap-3">
             <span>

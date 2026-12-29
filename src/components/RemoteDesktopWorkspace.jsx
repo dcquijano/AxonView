@@ -264,7 +264,7 @@ export default function RemoteDesktopWorkspace() {
     });
     if (!msg.self) {
       playNotificationChime();
-      api?.notify?.('VeloxDesk Chat', `${msg.senderName || 'Remote device'}: ${String(msg.text).slice(0, 120)}`);
+      api?.notify?.('AxonView Chat', `${msg.senderName || 'Remote device'}: ${String(msg.text).slice(0, 120)}`);
     }
   }, [api]);
 
@@ -732,7 +732,7 @@ export default function RemoteDesktopWorkspace() {
         conn.send({
           type: 'auth-ok',
           fileReceiveLimit: MAX_RECEIVE_BYTES,
-          hostName: hostInfoRef.current?.hostname || 'VeloxDesk PC',
+          hostName: hostInfoRef.current?.hostname || 'AxonView PC',
           allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
           allowFileTransfer: hostInfoRef.current?.allowFileTransfer !== false,
         });
@@ -762,7 +762,7 @@ export default function RemoteDesktopWorkspace() {
             const { globalLocked } = limiter.recordFailure(conn.peer);
             conn.send({ type: 'auth-fail', reason: 'Invalid session PIN' });
             if (globalLocked) {
-              api?.notify?.('VeloxDesk Security Alert', 'Repeated invalid PIN attempts paused Internet access for 5 minutes.');
+              api?.notify?.('AxonView Security Alert', 'Repeated invalid PIN attempts paused Internet access for 5 minutes.');
             }
             setTimeout(() => {
               try {
@@ -836,7 +836,7 @@ export default function RemoteDesktopWorkspace() {
           conn.send({
             type: 'auth-pending',
             requestId: reqId,
-            hostName: hostInfoRef.current?.hostname || 'VeloxDesk PC',
+            hostName: hostInfoRef.current?.hostname || 'AxonView PC',
             timeoutSec: 45,
           });
           api.flashWindow(true);
@@ -1551,7 +1551,7 @@ export default function RemoteDesktopWorkspace() {
     const senderName = isNativeMobile
       ? 'Android Phone'
       : api
-      ? hostInfo?.hostname || 'VeloxDesk PC'
+      ? hostInfo?.hostname || 'AxonView PC'
       : 'Web Browser';
 
     if (activeFileTarget === 'viewer' && viewerTransportRef.current === 'internet') {

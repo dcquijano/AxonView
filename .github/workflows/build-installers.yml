@@ -49,9 +49,9 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
       - uses: actions/upload-artifact@v4
         with:
-          name: veloxdesk-windows
+          name: axonview-windows
           path: |
-            release/VeloxDesk*Setup*.exe
+            release/AxonView*Setup*.exe
             release/*.blockmap
             release/latest.yml
 
@@ -77,7 +77,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
       - uses: actions/upload-artifact@v4
         with:
-          name: veloxdesk-macos
+          name: axonview-macos
           path: release/*.dmg
           if-no-files-found: error
 
@@ -117,7 +117,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/veloxdesk-release.jks
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/axonview-release.jks
         run: |
           set -euo pipefail
           : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}"
@@ -134,11 +134,11 @@ jobs:
       - name: Rename APK with version
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          cp android/app/build/outputs/apk/release/app-release.apk "VeloxDesk-${VERSION}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "AxonView-${VERSION}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: veloxdesk-android
-          path: VeloxDesk-*.apk
+          name: axonview-android
+          path: AxonView-*.apk
           if-no-files-found: error
 
   build-ios:
@@ -174,11 +174,11 @@ jobs:
           mkdir -p ipa/Payload
           cp -r build/Build/Products/Release-iphoneos/App.app ipa/Payload/
           cd ipa
-          zip -r "../../../VeloxDesk-${VERSION}.ipa" Payload
+          zip -r "../../../AxonView-${VERSION}.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: veloxdesk-ios
-          path: VeloxDesk-*.ipa
+          name: axonview-ios
+          path: AxonView-*.ipa
           if-no-files-found: error
 
   # Publish Windows & Android as soon as they finish (don't wait on slow macOS queues).
@@ -192,12 +192,12 @@ jobs:
       - if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: veloxdesk-windows
+          name: axonview-windows
           path: artifacts
       - if: needs.build-android.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: veloxdesk-android
+          name: axonview-android
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:
@@ -215,12 +215,12 @@ jobs:
       - if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: veloxdesk-macos
+          name: axonview-macos
           path: artifacts
       - if: needs.build-ios.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: veloxdesk-ios
+          name: axonview-ios
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:

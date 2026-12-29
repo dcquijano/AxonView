@@ -118,7 +118,13 @@ function isAllowedOrigin(origin) {
     const host = u.hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
     if (u.protocol === 'capacitor:' || u.protocol === 'ionic:') return true;
-    if (u.protocol === 'https:' && (host === 'veloxdesk.vercel.app' || host.endsWith('.veloxdesk.app'))) {
+    if (
+      u.protocol === 'https:' &&
+      (host === 'axonview.vercel.app' ||
+        host.endsWith('.axonview.app') ||
+        host === 'veloxdesk.vercel.app' ||
+        host.endsWith('.veloxdesk.app'))
+    ) {
       return true;
     }
     if (u.protocol === 'https:' && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) {

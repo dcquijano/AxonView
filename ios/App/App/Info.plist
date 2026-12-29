@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-        <string>VeloxDesk</string>
+        <string>AxonView</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -49,6 +49,6 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>VeloxDesk needs local network access to connect to your Windows or macOS computer on the same Wi-Fi.</string>
+	<string>AxonView needs local network access to connect to your Windows or macOS computer on the same Wi-Fi.</string>
 </dict>
 </plist>

@@ -31,7 +31,7 @@ export function WorkspaceHeader({ native, openTool, transfers, unread, checking,
                 <path d="m12.1 9.6 10 4.1-4 1.5 2.8 3.3-2.2 1.9-2.8-3.4-2.1 3.6Z" fill="currentColor" />
               </svg>
             </span>
-            <span>Velox<span>Desk</span></span>
+            <span>Axon<span>View</span></span>
             <small>v{APP_VERSION}</small>
           </div>
         ) : <h1 className="vd-heading"><Monitor /> Remote desktop</h1>}
@@ -70,9 +70,9 @@ export function UpdateNotice({ update, api, dismiss }) {
   const ext = fileName?.split('.').pop().toUpperCase();
   const text = {
     checking: 'Checking GitHub Releases for updates…',
-    available: message || `VeloxDesk v${latestVersion} is available. You have v${version}.`,
+    available: message || `AxonView v${latestVersion} is available. You have v${version}.`,
     downloading: `Downloading update… ${percent || 0}%`,
-    downloaded: 'Update ready. Restart VeloxDesk to install it.',
+    downloaded: 'Update ready. Restart AxonView to install it.',
   }[status] || message;
   return (
     <div className="vd-notice" role={status === 'error' ? 'alert' : 'status'}>
