@@ -6,6 +6,11 @@ const {
   desktopCapturer,
   screen,
   dialog,
+  Tray,
+  Menu,
+  Notification,
+  nativeImage,
+  safeStorage,
 } = require('electron');
 const path = require('path');
 const os = require('os');
@@ -36,7 +41,125 @@ if (!gotTheLock) {
 }
 
 let mainWindow = null;
+let tray = null;
+let isQuitting = false;
 const inputController = new InputController();
+
+const getTurnFilePath = () => path.join(app.getPath('userData'), 'turn-config.bin');
+
+function readEncryptedTurnConfig() {
+  try {
+    const file = getTurnFilePath();
+    if (!fs.existsSync(file)) return { urls: '', username: '', credential: '', encrypted: safeStorage.isEncryptionAvailable() };
+    const raw = fs.readFileSync(file);
+    let jsonStr;
+    if (safeStorage.isEncryptionAvailable()) {
+      jsonStr = safeStorage.decryptString(raw);
+    } else {
+      return { urls: '', username: '', credential: '', encrypted: false };
+    }
+    const parsed = JSON.parse(jsonStr);
+    return {
+      urls: String(parsed?.urls || ''),
+      username: String(parsed?.username || ''),
+      credential: String(parsed?.credential || ''),
+      encrypted: true,
+    };
+  } catch {
+    return { urls: '', username: '', credential: '', encrypted: safeStorage.isEncryptionAvailable() };
+  }
+}
+
+function writeEncryptedTurnConfig(cfg) {
+  const clean = {
+    urls: String(cfg?.urls || '').trim(),
+    username: String(cfg?.username || '').trim(),
+    credential: String(cfg?.credential || ''),
+  };
+  if (!clean.urls && !clean.username && !clean.credential) {
+    try { fs.rmSync(getTurnFilePath(), { force: true }); } catch { /* ignore */ }
+    return { ok: true, encrypted: safeStorage.isEncryptionAvailable() };
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    return { ok: false, encrypted: false, error: 'OS credential encryption is unavailable on this system.' };
+  }
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const encrypted = safeStorage.encryptString(JSON.stringify(clean));
+    fs.writeFileSync(getTurnFilePath(), encrypted, { mode: 0o600 });
+    return { ok: true, encrypted: true };
+  } catch (err) {
+    return { ok: false, encrypted: false, error: err?.message || 'Failed to save encrypted relay settings.' };
+  }
+}
+
+function restoreMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function showDesktopNotification(title, body) {
+  try {
+    if (!Notification.isSupported()) return;
+    const note = new Notification({
+      title: String(title || 'VeloxDesk').slice(0, 80),
+      body: String(body || '').slice(0, 200),
+      icon: path.join(__dirname, '../build/icon.png'),
+    });
+    note.on('click', restoreMainWindow);
+    note.show();
+  } catch {
+    // Ignore notification errors on headless/restricted systems
+  }
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    { label: 'Show VeloxDesk', click: restoreMainWindow },
+    { type: 'separator' },
+    ...(process.platform === 'win32'
+      ? [{
+          label: 'Allow Remote Control',
+          type: 'checkbox',
+          checked: allowRemoteControl,
+          click: (item) => {
+            allowRemoteControl = Boolean(item.checked);
+            if (!allowRemoteControl) inputController.releaseAll();
+            if (activeViewerWs) {
+              sendJson(activeViewerWs, { type: 'host-control-state', allowRemoteControl });
+            }
+            notifyRenderer('rd:host-state', getLocalNetworkInfo());
+          },
+        }]
+      : []),
+    { type: 'separator' },
+    {
+      label: 'Quit VeloxDesk',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createSystemTray() {
+  if (tray) return;
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, '../build/icon.png'));
+    const icon = img.isEmpty() ? img : img.resize({ width: 16, height: 16 });
+    tray = new Tray(icon);
+    tray.setToolTip('VeloxDesk — Running in background');
+    tray.on('double-click', restoreMainWindow);
+    updateTrayMenu();
+  } catch {
+    // Tray may be unavailable in minimal Linux desktop environments
+  }
+}
 
 // Host server state
 let httpServer = null;
@@ -699,9 +822,23 @@ function registerIpcHandlers() {
     return getLocalNetworkInfo();
   });
 
+  ipcMain.handle('rd:load-turn-config', () => readEncryptedTurnConfig());
+  ipcMain.handle('rd:save-turn-config', (_e, cfg) => writeEncryptedTurnConfig(cfg));
+  ipcMain.handle('rd:clear-turn-config', () => {
+    try { fs.rmSync(getTurnFilePath(), { force: true }); } catch { /* ignore */ }
+    return { ok: true };
+  });
+
+  ipcMain.on('rd:notify', (_e, title, body) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused()) {
+      showDesktopNotification(title, body);
+    }
+  });
+
   ipcMain.handle('rd:set-control', (_e, enabled) => {
     allowRemoteControl = process.platform === 'win32' && Boolean(enabled);
     if (!allowRemoteControl) inputController.releaseAll();
+    updateTrayMenu();
     if (activeViewerWs) {
       sendJson(activeViewerWs, {
         type: 'host-control-state',
@@ -980,7 +1117,36 @@ function createWindow() {
   mainWindow.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) clearSessions();
   });
+  // Keep host running in system tray when closing window; quit via tray menu.
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+      showDesktopNotification('VeloxDesk is still running', 'Click the tray icon to reopen or quit VeloxDesk.');
+    }
+  });
   mainWindow.on('closed', clearSessions);
+
+  // Prevent unexpected in-app navigation away from local app bundle / dev server.
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  const isAllowedAppUrl = (targetUrl) => {
+    if (targetUrl.startsWith('file://')) return true;
+    if (devServerUrl) {
+      try {
+        return new URL(targetUrl).origin === new URL(devServerUrl).origin;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (isAllowedAppUrl(url)) return;
+    event.preventDefault();
+    if (url.startsWith('https:') || url.startsWith('http:')) {
+      shell.openExternal(url);
+    }
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https:') || url.startsWith('http:')) {
       shell.openExternal(url);
@@ -988,7 +1154,6 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     mainWindow.loadURL(devServerUrl);
   } else {
@@ -997,25 +1162,30 @@ function createWindow() {
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-  }
+  restoreMainWindow();
 });
 
 app.whenReady().then(async () => {
   registerIpcHandlers();
   await startHostServer(DEFAULT_PORT);
   createWindow();
+  createSystemTray();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+    } else {
+      restoreMainWindow();
     }
   });
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  if (tray) {
+    try { tray.destroy(); } catch { /* ignore */ }
+    tray = null;
+  }
   stopHostServer();
   disconnectViewerClient();
   inputController.dispose();

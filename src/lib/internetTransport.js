@@ -89,6 +89,82 @@ export function saveTurnConfig(cfg) {
   }
 }
 
+export function clearTurnConfig() {
+  try {
+    localStorage.removeItem(TURN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+// Constant-time string comparison (browser & Node safe, no short-circuit on mismatch).
+export function constantTimePinEqual(inputPin, expectedPin) {
+  const a = String(inputPin || '').trim();
+  const b = String(expectedPin || '').trim();
+  if (!b) return false;
+  const maxLen = Math.max(a.length, b.length, 16);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+// Rate limiter for Internet Mode (PeerJS) PIN authentication attempts.
+export function createPinAttemptLimiter({
+  maxAttempts = 5,
+  maxGlobalAttempts = 15,
+  windowMs = 5 * 60 * 1000,
+  now = () => Date.now(),
+} = {}) {
+  const byPeer = new Map();
+  let globalCount = 0;
+  let globalWindowStart = now();
+  let globalLockedUntil = 0;
+
+  return {
+    remainingLockoutSec(peerId) {
+      const t = now();
+      if (globalLockedUntil > t) return Math.ceil((globalLockedUntil - t) / 1000);
+      if (t - globalWindowStart > windowMs) {
+        globalCount = 0;
+        globalWindowStart = t;
+      }
+      const key = String(peerId || 'unknown');
+      const entry = byPeer.get(key);
+      if (!entry) return 0;
+      if (entry.lockedUntil > t) return Math.ceil((entry.lockedUntil - t) / 1000);
+      if (t - entry.windowStart > windowMs) byPeer.delete(key);
+      return 0;
+    },
+    recordFailure(peerId) {
+      const t = now();
+      const key = String(peerId || 'unknown');
+      const prev = byPeer.get(key);
+      const entry = prev && t - prev.windowStart <= windowMs
+        ? prev
+        : { count: 0, windowStart: t, lockedUntil: 0 };
+      entry.count += 1;
+      if (entry.count >= maxAttempts) entry.lockedUntil = t + windowMs;
+      byPeer.set(key, entry);
+
+      if (t - globalWindowStart > windowMs) {
+        globalCount = 0;
+        globalWindowStart = t;
+      }
+      globalCount += 1;
+      const globalLocked = globalCount >= maxGlobalAttempts;
+      if (globalLocked) globalLockedUntil = t + windowMs;
+      return { peerLocked: entry.lockedUntil > t, globalLocked };
+    },
+    clear(peerId) {
+      byPeer.delete(String(peerId || 'unknown'));
+    },
+  };
+}
+
 export function buildIceServers(turnCfg) {
   const servers = [...DEFAULT_ICE_SERVERS];
   const url = String(turnCfg?.urls || '').trim();

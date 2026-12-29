@@ -1,7 +1,7 @@
 {
   "name": "veloxdesk",
   "private": true,
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "Fast, Secure & High-Performance Remote Desktop",
   "author": {
     "name": "Darius Q. Cumpio"

@@ -41,8 +41,34 @@ import {
   saveDeviceId,
   loadTurnConfig,
   saveTurnConfig,
+  clearTurnConfig,
   buildIceServers,
+  constantTimePinEqual,
+  createPinAttemptLimiter,
 } from '../lib/internetTransport';
+
+function playNotificationChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.setValueAtTime(880, now + 0.09);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.3);
+    setTimeout(() => { ctx.close?.().catch?.(() => {}); }, 500);
+  } catch {
+    // Autoplay policy or missing Web Audio API
+  }
+}
 
 function getNormalizedVideoCoords(clientX, clientY, videoEl) {
   if (!videoEl) return null;
@@ -100,7 +126,8 @@ export default function RemoteDesktopWorkspace() {
   const [remotePort, setRemotePort] = useState('47890');
   const [remotePin, setRemotePin] = useState('');
   const [showRelaySettings, setShowRelaySettings] = useState(false);
-  const [turnConfig, setTurnConfig] = useState(() => loadTurnConfig());
+  const [turnConfig, setTurnConfig] = useState(() => (api ? { urls: '', username: '', credential: '' } : loadTurnConfig()));
+  const [turnEncrypted, setTurnEncrypted] = useState(null);
   const [viewerStatus, setViewerStatus] = useState('idle'); // idle | connecting | connected | error
   const [viewerError, setViewerError] = useState('');
   const [remoteHostName, setRemoteHostName] = useState('');
@@ -193,7 +220,37 @@ export default function RemoteDesktopWorkspace() {
   const internetViewerConnRef = useRef(null);
   const internetViewerCallRef = useRef(null);
   const internetViewerFilesRef = useRef(null);
+  const internetPinLimiterRef = useRef(createPinAttemptLimiter({ maxAttempts: 5, maxGlobalAttempts: 15, windowMs: 5 * 60 * 1000 }));
   const turnConfigRef = useRef(turnConfig);
+
+  useEffect(() => {
+    if (!api || typeof api.loadTurnConfig !== 'function') return;
+    let cancelled = false;
+    api.loadTurnConfig().then((stored) => {
+      if (cancelled) return;
+      const legacy = loadTurnConfig();
+      const hasLegacy = Boolean(legacy.urls || legacy.username || legacy.credential);
+      if (hasLegacy && !stored?.urls && !stored?.username && !stored?.credential) {
+        // Migrate plaintext localStorage TURN credentials into OS keychain-encrypted storage.
+        api.saveTurnConfig(legacy).then((res) => {
+          if (!cancelled) {
+            setTurnConfig(legacy);
+            setTurnEncrypted(Boolean(res?.encrypted));
+            if (res?.ok) clearTurnConfig();
+          }
+        }).catch(() => {});
+      } else if (stored) {
+        setTurnConfig({
+          urls: String(stored.urls || ''),
+          username: String(stored.username || ''),
+          credential: String(stored.credential || ''),
+        });
+        setTurnEncrypted(Boolean(stored.encrypted));
+        if (hasLegacy && stored.encrypted) clearTurnConfig();
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [api]);
 
   useEffect(() => {
     turnConfigRef.current = turnConfig;
@@ -233,7 +290,11 @@ export default function RemoteDesktopWorkspace() {
       if (prev.some((m) => m.id === msg.id && m.channel === msg.channel)) return prev;
       return [...prev, msg].slice(-200);
     });
-  }, []);
+    if (!msg.self) {
+      playNotificationChime();
+      api?.notify?.('VeloxDesk Chat', `${msg.senderName || 'Remote device'}: ${String(msg.text).slice(0, 120)}`);
+    }
+  }, [api]);
 
   const getWebFiles = useCallback(() => {
     if (!webFilesRef.current) {
@@ -712,9 +773,25 @@ export default function RemoteDesktopWorkspace() {
         if (msg.type === 'auth') {
           if (requested) return;
           requested = true;
+          const limiter = internetPinLimiterRef.current;
+          const lockoutSec = limiter.remainingLockoutSec(conn.peer);
+          if (lockoutSec > 0) {
+            conn.send({
+              type: 'auth-fail',
+              reason: `Too many failed PIN attempts. Try again in ${lockoutSec}s.`,
+            });
+            setTimeout(() => {
+              try { conn.close(); } catch { /* Ignore */ }
+            }, 150);
+            return;
+          }
           const expectedPin = String(hostInfoRef.current?.pin || '').trim();
-          if (!expectedPin || String(msg.pin || '').trim() !== expectedPin) {
+          if (!constantTimePinEqual(msg.pin, expectedPin)) {
+            const { globalLocked } = limiter.recordFailure(conn.peer);
             conn.send({ type: 'auth-fail', reason: 'Invalid session PIN' });
+            if (globalLocked) {
+              api?.notify?.('VeloxDesk Security Alert', 'Repeated invalid PIN attempts paused Internet access for 5 minutes.');
+            }
             setTimeout(() => {
               try {
                 conn.close();
@@ -724,6 +801,7 @@ export default function RemoteDesktopWorkspace() {
             }, 150);
             return;
           }
+          limiter.clear(conn.peer);
 
           const reserved = await api.reserveInternet(owner).catch(() => false);
           if (disposed || !conn.open) {
@@ -790,6 +868,8 @@ export default function RemoteDesktopWorkspace() {
             timeoutSec: 45,
           });
           api.flashWindow(true);
+          playNotificationChime();
+          api?.notify?.('Incoming Connection Request', `${viewerName} wants to connect via Internet ID.`);
           setIncomingRequest({
             requestId: reqId,
             name: viewerName,
@@ -927,6 +1007,8 @@ export default function RemoteDesktopWorkspace() {
     const unsubFile = api.onFileEvent(applyFileEvent);
     const unsubChat = api.onChatEvent(applyChatEvent);
     const unsubIncoming = api.onHostIncomingRequest((req) => {
+      playNotificationChime();
+      api?.notify?.('Incoming Connection Request', `${req?.name || 'Remote device'} wants to connect via LAN.`);
       setIncomingRequest(req);
     });
     const unsubIncomingCancelled = api.onHostIncomingCancelled(({ requestId }) => {
@@ -1735,7 +1817,14 @@ export default function RemoteDesktopWorkspace() {
                   </button>
                   {showRelaySettings && (
                     <div className="vd-relay">
-                      <p className="vd-tip">Use a TURN relay if your network blocks direct connections. Credentials are saved on this device.</p>
+                      <p className="vd-tip">
+                        Use a TURN relay if your network blocks direct connections.{' '}
+                        {api
+                          ? turnEncrypted
+                            ? 'Credentials are encrypted with your OS keychain.'
+                            : 'OS keychain encryption unavailable; credentials are not persisted.'
+                          : 'Credentials are saved locally in browser storage.'}
+                      </p>
                       {[
                         ['urls', 'TURN server URL', 'turn:relay.example.com:3478'],
                         ['username', 'TURN username', 'Username'],
@@ -1747,7 +1836,13 @@ export default function RemoteDesktopWorkspace() {
                             onChange={e => {
                               const next = { ...turnConfig, [field]: e.target.value };
                               setTurnConfig(next);
-                              saveTurnConfig(next);
+                              if (api && typeof api.saveTurnConfig === 'function') {
+                                api.saveTurnConfig(next).then((res) => {
+                                  if (typeof res?.encrypted === 'boolean') setTurnEncrypted(res.encrypted);
+                                }).catch(() => {});
+                              } else {
+                                saveTurnConfig(next);
+                              }
                             }} />
                         </div>
                       ))}
