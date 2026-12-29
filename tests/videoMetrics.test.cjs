@@ -1,6 +1,46 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { nextVideoBitrate, videoStats } = require('../src/lib/videoMetrics.js');
+const { nextVideoBitrate, videoStats, connectionQuality } = require('../src/lib/videoMetrics.js');
+
+test('viewer loss uses interval packets and never mixes sources or reports idle time as perfect', () => {
+  const video = { id: 'v', kind: 'video', type: 'inbound-rtp', timestamp: 100,
+    packetsReceived: 800, packetsLost: 100, jitter: 0.0116 };
+  const sample = previous => videoStats(new Map([['v', video]]), 'inbound', previous);
+  const first = sample();
+  assert.equal(first.loss, null);
+  assert.equal(first.jitterMs, 12);
+  Object.assign(video, { timestamp: 2100, packetsReceived: 897, packetsLost: 103 });
+  const next = sample(first);
+  assert.equal(next.loss, 0.03);
+  video.timestamp += 2000;
+  assert.equal(sample(next).loss, null);
+  video.packetsReceived++;
+  video.packetsLost--;
+  assert.equal(sample(next).loss, null);
+  video.packetsLost++;
+  assert.equal(sample(next).loss, 0);
+  video.id = 'new-stream';
+  assert.equal(sample(next).loss, null);
+});
+
+test('viewer reports only the selected route type and handles partial quality data', () => {
+  const report = new Map([
+    ['v', { type: 'inbound-rtp', kind: 'video', transportId: 't' }],
+    ['t', { selectedCandidatePairId: 'pair' }],
+    ['pair', { localCandidateId: 'local', remoteCandidateId: 'remote' }],
+    ['local', { candidateType: 'host' }],
+  ]);
+  assert.equal(videoStats(report, 'inbound').route, null);
+  report.set('remote', { candidateType: 'srflx' });
+  assert.equal(videoStats(report, 'inbound').route, 'Direct');
+  report.get('remote').candidateType = 'relay';
+  assert.equal(videoStats(report, 'inbound').route, 'Relay');
+  assert.equal(connectionQuality({ rttMs: 45, loss: null }), 'Limited data');
+  assert.equal(connectionQuality({ rttMs: 45, loss: 0 }), 'Good');
+  assert.equal(connectionQuality({ rttMs: 150, loss: 0 }), 'Fair');
+  assert.equal(connectionQuality({ jitterMs: 80 }), 'Poor');
+  assert.equal(connectionQuality({ rttMs: 45, loss: 0.05 }), 'Poor');
+});
 
 test('viewer rates use matching video samples and the selected network route', () => {
   const report = new Map([

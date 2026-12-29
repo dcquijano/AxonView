@@ -21,6 +21,15 @@ export function videoStats(report, direction, previous) {
     elapsed > 0 && Number.isFinite(value) && Number.isFinite(before) && value >= before
       ? (value - before) / elapsed : null;
   const bytesPerSecond = rate(bytes, previous?.bytes);
+  // Inbound packetsLost is cumulative and may decrease when late packets arrive.
+  // Only compare consecutive reports from this stream. Missing data is unknown.
+  const received = rate(stream.packetsReceived, previous?.received);
+  const lost = rate(stream.packetsLost, previous?.lost);
+  const loss = received !== null && lost !== null && received + lost > 0
+    ? lost / (received + lost) : null;
+  const localType = report.get(pair?.localCandidateId)?.candidateType;
+  const remoteType = report.get(pair?.remoteCandidateId)?.candidateType;
+  const relayed = localType === 'relay' || remoteType === 'relay';
   return {
     id: stream.id,
     timestamp: stream.timestamp,
@@ -30,10 +39,22 @@ export function videoStats(report, direction, previous) {
     height: stream.frameHeight,
     fps: stream.framesPerSecond ?? rate(frames, previous?.frames),
     bitrate: bytesPerSecond === null ? null : Math.round(bytesPerSecond * 8),
-    rttMs: Number.isFinite(seconds) ? Math.round(seconds * 1000) : null,
+    rttMs: Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : null,
+    jitterMs: Number.isFinite(stream.jitter) && stream.jitter >= 0 ? Math.round(stream.jitter * 1000) : null,
+    route: relayed ? 'Relay' : localType && remoteType ? 'Direct' : null,
+    received: stream.packetsReceived,
+    lost: stream.packetsLost,
     availableBitrate: pair?.availableOutgoingBitrate,
-    loss: remote?.fractionLost,
+    loss: outbound ? remote?.fractionLost : loss,
   };
+}
+
+// Viewer guidance only. Host encoding decisions are independent of these labels.
+export function connectionQuality({ rttMs, loss, jitterMs }) {
+  if (loss >= 0.05 || rttMs >= 350 || jitterMs >= 80) return 'Poor';
+  if (loss >= 0.02 || rttMs >= 150 || jitterMs >= 30) return 'Fair';
+  if (Number.isFinite(rttMs) && Number.isFinite(loss)) return 'Good';
+  return 'Limited data';
 }
 
 // Leave congestion control to WebRTC. Adjust only its video ceiling, reserving

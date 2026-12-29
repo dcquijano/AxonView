@@ -48,6 +48,7 @@ export const DEVICE_PREVIEWS = {
 };
 
 export const previewUrl = id => `./images/guides/${id}.png`;
+export const thumbnailUrl = id => `./images/guides/thumbs/${id}.jpg`;
 
 // Highlight rectangles in the original desktop capture, in pixels.
 export const GUIDE_VIEWS = {

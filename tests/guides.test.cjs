@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { PREVIEWS, DEVICE_PREVIEWS, GUIDE_VIEWS, previewUrl } = require('../src/data/previews.js');
+const { PREVIEWS, DEVICE_PREVIEWS, GUIDE_VIEWS, previewUrl, thumbnailUrl } = require('../src/data/previews.js');
 const { USE_CASES } = require('../src/data/useCases.js');
 
 function dimensions(id) {
@@ -19,6 +19,14 @@ test('each gallery control has a distinct screenshot in the correct orientation'
     assert.ok(PREVIEWS[id].alt);
     const [width, height] = dimensions(id);
     assert.equal(height > width, DEVICE_PREVIEWS.Phone.includes(id), id);
+  }
+});
+
+test('gallery thumbnails are separate small JPEGs for every preview', () => {
+  for (const id of Object.keys(PREVIEWS)) {
+    const data = fs.readFileSync(path.join(__dirname, '../public', thumbnailUrl(id)));
+    assert.equal(data.readUInt16BE(0), 0xffd8, id);
+    assert.ok(data.length < 24000, id);
   }
 });
 

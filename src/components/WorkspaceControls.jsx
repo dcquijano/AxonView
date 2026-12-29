@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertCircle, Check, ChevronDown, Copy, DownloadCloud, Eye, EyeOff, FolderUp,
+  AlertCircle, BookOpen, Check, ChevronDown, Copy, DownloadCloud, Eye, EyeOff, FolderUp,
   Globe, History, KeyRound, LoaderCircle, MessageSquare, Monitor,
   RefreshCw, Settings2, ShieldCheck, Wifi, X,
 } from 'lucide-react';
@@ -18,7 +18,7 @@ export function IconButton({ label, children, ...props }) {
   );
 }
 
-export function WorkspaceHeader({ native, openTool, transfers, unread, checking, onCheck }) {
+export function WorkspaceHeader({ native, openTool, transfers, unread, checking, onCheck, setupAvailable }) {
   return (
     <header className="vd-header">
       <div className="vd-wrap vd-bar">
@@ -48,6 +48,11 @@ export function WorkspaceHeader({ native, openTool, transfers, unread, checking,
           ))}
         </nav>
         <div className="vd-options">
+          {setupAvailable && (
+            <IconButton label="Open setup guide" aria-haspopup="dialog" onClick={() => openTool('setup')}>
+              <BookOpen />
+            </IconButton>
+          )}
           <IconButton label={checking ? 'Checking for updates' : 'Check for updates'} disabled={checking} onClick={onCheck}>
             {checking ? <LoaderCircle className="animate-spin" /> : <DownloadCloud />}
           </IconButton>

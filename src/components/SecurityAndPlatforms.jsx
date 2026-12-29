@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Lock, Zap, KeyRound, Laptop, ArrowRight, Download, Wrench } from 'lucide-react';
 import {
   PLATFORMS,
@@ -97,7 +97,19 @@ function PlatformCard({ name, entry, loading, onOpenDownload }) {
 }
 
 export default function SecurityAndPlatforms({ onOpenDownload }) {
-  const { loading, manifest } = useDownloadManifest();
+  const platforms = useRef(null);
+  const [nearDownloads, setNearDownloads] = useState(() => typeof IntersectionObserver === 'undefined');
+  const { loading, manifest } = useDownloadManifest(nearDownloads);
+
+  // The installer dialog still loads immediately when opened from anywhere.
+  useEffect(() => {
+    if (nearDownloads) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setNearDownloads(true);
+    }, { rootMargin: '600px' });
+    observer.observe(platforms.current);
+    return () => observer.disconnect();
+  }, [nearDownloads]);
 
   return (
     <>
@@ -134,7 +146,7 @@ export default function SecurityAndPlatforms({ onOpenDownload }) {
         </div>
       </section>
 
-      <section id="platforms" className="py-16 sm:py-20 bg-white">
+      <section ref={platforms} id="platforms" className="py-16 sm:py-20 bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="p-[2px] rounded-3xl gradient-border-card shadow-xl shadow-indigo-100/70">
             <div className="rounded-[22px] bg-gradient-to-br from-slate-950 via-[#141736] to-slate-900 px-4 py-8 sm:px-12 sm:py-14 text-white grid lg:grid-cols-12 gap-6 sm:gap-8 items-center">

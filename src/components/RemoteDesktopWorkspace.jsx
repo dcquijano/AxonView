@@ -14,6 +14,7 @@ import {
 } from './WorkspaceControls';
 import { openSelectedSource, stopStream } from '../lib/shareSource';
 import { useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
+import SetupGuide from './SetupGuide';
 import LanPairing from './LanPairing';
 import {
   ToolModal,
@@ -154,7 +155,7 @@ export default function RemoteDesktopWorkspace() {
 
   // Session chat
   const [chatMessages, setChatMessages] = useState([]);
-  const [openToolModal, setOpenToolModal] = useState(null); // null | 'files' | 'chat' | 'history'
+  const [openToolModal, setOpenToolModal] = useState(null); // null | 'files' | 'chat' | 'history' | 'setup'
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const seenIncomingChatRef = useRef(0);
 
@@ -1703,11 +1704,18 @@ export default function RemoteDesktopWorkspace() {
   const canControl = api?.platform === 'win32';
   const canSendInput = remoteAllowsControl && remoteSourceInfo.kind === 'screen';
   const native = isElectron || isNativeMobile;
+  const setupAvailable = !viewerBusy && !activeHostViewer && !incomingRequest;
+  const sharingTab = useRef(null);
+  useEffect(() => {
+    // Always give an incoming approval request priority over the walkthrough.
+    if (!setupAvailable && openToolModal === 'setup') setOpenToolModal(null);
+  }, [setupAvailable, openToolModal]);
 
   return (
     <section className={`vd-workspace ${native ? 'vd-native' : 'vd-web'}`}>
       <WorkspaceHeader
         native={native}
+        setupAvailable={setupAvailable}
         openTool={setOpenToolModal}
         transfers={activeTransferCount}
         unread={unreadChatCount}
@@ -1715,6 +1723,16 @@ export default function RemoteDesktopWorkspace() {
         onCheck={handleCheckUpdates}
       />
       <div className="vd-wrap vd-content">
+        {setupAvailable && (
+          <SetupGuide host={isElectron} mobile={isNativeMobile}
+            open={openToolModal === 'setup'} onOpen={() => setOpenToolModal('setup')}
+            onClose={() => setOpenToolModal(null)}
+            onFinish={sharing => requestAnimationFrame(() => {
+              const target = sharing ? sharingTab.current : document.getElementById(connectMode === 'lan' ? 'rd-ip' : 'rd-device-id');
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: 'center' });
+            })} />
+        )}
         <UpdateNotice update={updaterState} api={api} dismiss={() => setUpdaterState({ status: 'idle' })} />
         {isElectron && (
           <DeviceStrip info={hostInfo} setInfo={setHostInfo} api={api}
@@ -1943,12 +1961,10 @@ export default function RemoteDesktopWorkspace() {
                 )}
               </div>
 
-              {/* Mobile / Virtual Keyboard & Quick Keys Bar */}
               {viewerStatus === 'connected' && (
-                <div className="bg-slate-900 px-4 py-1">
-                  <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection} />
-                </div>
+                <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection} />
               )}
+              {/* Mobile / Virtual Keyboard & Quick Keys Bar */}
               {viewerStatus === 'connected' && canSendInput && controlActive && showVirtualKeyboard && (
                 <div className="bg-slate-900 border-t border-slate-800 p-3 space-y-2.5">
                   {/* Sticky modifier toggles (Ctrl / Alt / Shift / Win) + quick combos */}
@@ -2095,7 +2111,8 @@ export default function RemoteDesktopWorkspace() {
                 {switching && <p role="status" className="vd-tip">Starting screen capture…</p>}
                 <div className="vd-source-tabs" role="group" aria-label="Source type">
                   {['screen', 'window'].map(kind => (
-                    <button key={kind} type="button" aria-pressed={sourceKind === kind} onClick={() => setSourceKind(kind)}>
+                    <button key={kind} type="button" ref={sourceKind === kind ? sharingTab : null}
+                      aria-pressed={sourceKind === kind} onClick={() => setSourceKind(kind)}>
                       {kind === 'screen'
                         ? <>Screens <span>{screenSources.length}</span></>
                         : <>Windows <span>{windowSources.length}</span></>}

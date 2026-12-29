@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { nextVideoBitrate, videoStats } from '../lib/videoMetrics';
+import { Activity, ChevronDown } from 'lucide-react';
+import { connectionQuality, nextVideoBitrate, videoStats } from '../lib/videoMetrics';
 
 // A PeerJS call or a LAN RTCPeerConnection can appear after approval or
 // change during recovery. Read the live peer without restarting on each render.
@@ -12,18 +13,24 @@ function useVideoStats(getPeer, active, direction, onSample) {
     let previous;
     let previousPeer;
     let timer;
+    const clearSample = () => {
+      previous = null;
+      if (!stopped && direction === 'inbound') callbacks.current.onSample(null);
+    };
     const sample = async () => {
       try {
         const pc = callbacks.current.getPeer();
-        if (!pc || pc.connectionState === 'closed') return;
+        if (!pc || pc.connectionState === 'closed') return clearSample();
         const report = await pc.getStats();
-        if (stopped || pc !== callbacks.current.getPeer()) return;
+        if (stopped || pc !== callbacks.current.getPeer()) return clearSample();
         previous = videoStats(report, direction, previousPeer === pc ? previous : null);
         previousPeer = pc;
         if (previous) await callbacks.current.onSample(previous, pc);
+        else clearSample();
       } catch {
         // Some WebViews omit stats or reject changing an encoder mid-session.
         // The native WebRTC rate controller still operates in that case.
+        clearSample();
       } finally {
         if (!stopped) timer = setTimeout(sample, direction === 'outbound' ? 3000 : 2000);
       }
@@ -51,22 +58,45 @@ export function useAdaptiveVideo(getHostPeer, active) {
 }
 
 export function VideoMetrics({ getPeer }) {
-  const [stats, setStats] = useState(null);
-  useVideoStats(getPeer, true, 'inbound', (sample) => setStats(sample));
-  if (!stats) return null;
-  const { width, height, fps, bitrate, rttMs } = stats;
-  const values = [
-    width && height && `${width}×${height}`,
-    Number.isFinite(fps) && `${Math.round(fps)} fps`,
-    Number.isFinite(bitrate) && (bitrate >= 1000000
-      ? `${(bitrate / 1000000).toFixed(1)} Mbps` : `${Math.round(bitrate / 1000)} kbps`),
-    Number.isFinite(rttMs) && `${rttMs} ms RTT`,
-  ].filter(Boolean);
-  if (!values.length) return null;
+  const [stats, setStats] = useState();
+  const [expanded, setExpanded] = useState(false);
+  const readings = useRef(null);
+  useEffect(() => {
+    if (expanded) readings.current?.scrollIntoView({ block: 'nearest' });
+  }, [expanded]);
+  useVideoStats(getPeer, true, 'inbound', setStats);
+  const { width, height, fps, bitrate, rttMs, loss, jitterMs, route } = stats || {};
+  const quality = stats ? connectionQuality(stats) : stats === null ? 'Stats unavailable' : 'Measuring…';
+  const speed = !Number.isFinite(bitrate) ? null : bitrate >= 1000000
+    ? `${(bitrate / 1000000).toFixed(1)} Mbps` : `${Math.round(bitrate / 1000)} kbps`;
+  const hint = !stats ? 'Waiting for video statistics from this device.'
+    : loss >= 0.02 ? 'Video packets are being lost. Pause large transfers or try a wired connection.'
+    : jitterMs >= 30 ? 'Packet timing is uneven. Try moving closer to your Wi-Fi access point.'
+    : rttMs >= 150 ? 'High latency can delay clicks. If both devices are on the same network, try LAN IP.'
+    : quality === 'Good' ? 'Latency and packet loss are low. A still screen can use fewer frames.'
+    : 'Some readings need more video traffic or are unavailable on this device.';
   return (
-    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300 tabular-nums"
-      title="Video resolution, frame rate, received bitrate and network round-trip time">
-      {values.map((value) => <span key={value}>{value}</span>)}
-    </span>
+    <div className="vd-stats">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        <span className="sr-only">Connection quality</span>
+        <strong data-quality={quality}><Activity />{quality}</strong>
+        {width && height ? <span>{width}×{height}</span> : null}
+        {Number.isFinite(fps) && <span>{Math.round(fps)} fps</span>}
+        {speed && <span>{speed}</span>}
+        {Number.isFinite(rttMs) && <span>{rttMs} ms RTT</span>}
+        <span className="vd-stats-toggle">Details <ChevronDown /></span>
+      </button>
+      {expanded && (
+        <div className="vd-readings" ref={readings}>
+          <dl>
+            <div><dt>Packet loss</dt><dd>{Number.isFinite(loss) ? (loss * 100).toFixed(1) + '%' : '—'}</dd></div>
+            <div><dt>Jitter</dt><dd>{Number.isFinite(jitterMs) ? jitterMs + ' ms' : '—'}</dd></div>
+            <div><dt>Video route</dt><dd>{route || '—'}</dd></div>
+          </dl>
+          <p>{hint}</p>
+          <small>Sampled every 2 seconds. RTT is the round-trip time. A dash means no reading.</small>
+        </div>
+      )}
+    </div>
   );
 }

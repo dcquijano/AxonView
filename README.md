@@ -4,6 +4,8 @@ Remote desktop and screen sharing by Darius Q. Cumpio. VeloxDesk supports one in
 
 ## Start a session
 
+Select **Start guide** on your first visit for an illustrated walkthrough. The book icon in the toolbar reopens it when the workspace is idle. The examples use fictional devices. Finishing takes you to the screen picker or connection form without starting a session.
+
 1. On the host PC, open **Screen sharing** and select a source under **Screens** or **Windows**. Only a shared Windows display supports remote mouse and keyboard input. Mac hosts and individual windows are view only.
 2. On a viewer, choose **Internet ID**, enter the host’s nine-digit ID and six-digit session PIN, then select **Connect**. Mobile apps and browsers only act as viewers. Keep the host app open in Remote Desktop.
 3. Check the viewer, source and control permission on the host before accepting. Approval is on by default. Requests expire after 45 seconds. A pending request also reserves the viewer slot.
@@ -36,6 +38,7 @@ If a connection fails, check the certificate, port, private network firewall pro
 ## During a session
 
 - **Video** uses WebRTC with capture up to 1920 × 1080 at 30 fps. The host adapts the video bitrate when supported. The viewer shows available live resolution, frame rate, bitrate and round-trip time.
+- **Connection details** below the video show recent packet loss, jitter and whether the video uses a direct path or a relay. Quality is an estimate from the latest sample. A dash means that the device did not report a value or there was too little traffic to measure it.
 - **Files** use the selected session. Browse and drag-and-drop use the same Internet sender. The recipient determines the limit.
 - **Clipboard** sends plain text only after you choose **Send clipboard text**. The recipient can review it and choose **Copy to this device** or dismiss it. Each transfer is limited to 8,192 characters. Clipboard access depends on app and browser permissions.
 - **History** is off by default. Enabling it stores up to 20 device names and connection times locally. Turning it off clears the list. History contains no PIN, clipboard text or chat contents.
@@ -53,6 +56,8 @@ Internet and browser receivers hold the file in memory until download. Use a des
 ## Development
 
 Use Node.js 24 and npm. From the project root, run `npm ci`, then `npm test` and `npm run build`. The tests use simulated media and a local, loopback-only WSS server.
+
+After changing screenshots in `public/images/guides`, run `npx electron scripts/guide-thumbnails.cjs` and commit the matching JPEGs in `thumbs`. The gallery uses these small files for navigation and keeps the full PNGs for viewing and zoom.
 
 | Command | Purpose |
 | --- | --- |

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import SiteDialog from './SiteDialog';
 import { ChevronLeft, ChevronRight, Maximize2, Monitor, Smartphone, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { DEVICE_PREVIEWS, PREVIEWS, previewUrl } from '../data/previews';
+import { DEVICE_PREVIEWS, PREVIEWS, previewUrl, thumbnailUrl } from '../data/previews';
 import '../previews.css';
 
 // Use the same full-resolution screenshot for the close-up and the expandable view.
@@ -97,7 +97,7 @@ export function PreviewGallery() {
         {slides.map(key => (
           <button key={key} type="button" aria-pressed={id === key} title={`Preview ${PREVIEWS[key].title}`}
             aria-label={`Preview ${PREVIEWS[key].title}`} onClick={() => setId(key)}>
-            <img alt="" src={previewUrl(key)} fetchPriority="low" />
+            <img alt="" src={thumbnailUrl(key)} fetchPriority="low" decoding="async" />
           </button>
         ))}
         {device === 'Phone' && <span>Phone viewer</span>}

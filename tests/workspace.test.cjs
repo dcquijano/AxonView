@@ -24,6 +24,33 @@ runInNewContext(transformSync(source, { loader: 'jsx', format: 'cjs' }).code, {
 const { DeviceStrip, UpdateNotice, WorkspaceHeader } = moduleUnderTest.exports;
 const render = (Control, props) => renderToStaticMarkup(React.createElement(Control, props));
 
+test('first-run guide respects dismissal, can reopen, and only offers hosting on desktop', () => {
+  const guideSource = readFileSync(require.resolve('../src/components/SetupGuide.jsx'), 'utf8');
+  const guide = { exports: {} };
+  let seen = null;
+  const deps = {
+    ...imports,
+    '../data/previews': require('../src/data/previews.js'),
+    './AppPreview': { PreviewImage: ({ id }) => React.createElement('span', null, id) },
+    './SiteDialog': ({ children }) => children,
+  };
+  runInNewContext(transformSync(guideSource, { loader: 'jsx', format: 'cjs' }).code, {
+    module: guide, require: name => deps[name], localStorage: { getItem: () => seen },
+  });
+  const Guide = guide.exports.default;
+  assert.match(render(Guide, { host: true }), /Start guide/);
+  seen = 'done';
+  assert.equal(render(Guide, { host: true }), '');
+  const desktop = render(Guide, { open: true, host: true });
+  assert.match(desktop, /Share this PC/);
+  assert.match(desktop, /Choose what to share/);
+  const phone = render(Guide, { open: true, host: false, mobile: true });
+  assert.doesNotMatch(phone, /Share this PC/);
+  assert.match(phone, /Get the ID and PIN/);
+  assert.match(render(WorkspaceHeader, { setupAvailable: true }), /Open setup guide/);
+  assert.doesNotMatch(render(WorkspaceHeader, { setupAvailable: false }), /Open setup guide/);
+});
+
 test('the initial device strip can copy the PIN without exposing it in the markup', () => {
   const html = render(DeviceStrip, {
     deviceId: '123 456 789', status: 'online',

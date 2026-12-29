@@ -1,13 +1,22 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import Navbar from './components/Navbar';
 import Hero from './components/Hero';
 import UseCasesSection from './components/UseCasesSection';
 import ComparisonSection from './components/ComparisonSection';
 import SecurityAndPlatforms from './components/SecurityAndPlatforms';
-import RemoteDesktopWorkspace from './components/RemoteDesktopWorkspace';
 import Footer from './components/Footer';
 import { LearnMoreModal, DownloadModal } from './components/Modals';
+
+// Website visitors only need PeerJS and the session tools when opening the viewer.
+const RemoteDesktopWorkspace = lazy(() => import('./components/RemoteDesktopWorkspace').catch(() => ({
+  default: () => (
+    <div role="alert" className="p-6 text-center">
+      Could not load Remote Desktop.{' '}
+      <button type="button" className="underline" onClick={() => window.location.reload()}>Reload VeloxDesk</button>
+    </div>
+  ),
+})));
 
 export default function App() {
   const isElectron =
@@ -27,7 +36,9 @@ export default function App() {
 
       <main className="flex-1">
         {activeView === 'remote' ? (
-          <RemoteDesktopWorkspace />
+          <Suspense fallback={<p role="status" className="p-6 text-center">Loading Remote Desktop…</p>}>
+            <RemoteDesktopWorkspace />
+          </Suspense>
         ) : (
           <>
             <Hero onOpenDownload={(os) => setDownloadPlatform(os)} />

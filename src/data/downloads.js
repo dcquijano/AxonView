@@ -220,7 +220,7 @@ function fetchManifest(force = false) {
   return manifestPromise;
 }
 
-export function useDownloadManifest() {
+export function useDownloadManifest(enabled = true) {
   const [state, setState] = useState({ loading: true, manifest: null, error: null });
 
   const load = useCallback((force = false) => {
@@ -231,8 +231,8 @@ export function useDownloadManifest() {
   }, []);
 
   useEffect(() => {
-    load(false);
-  }, [load]);
+    if (enabled) load(false);
+  }, [enabled, load]);
 
   return { ...state, reload: () => load(true) };
 }
