@@ -235,7 +235,50 @@ const fileEndpointFor = (channel) =>
   channel === 'host' ? hostFiles : channel === 'viewer' ? viewerFiles : null;
 
 function generatePin() {
-  return String(crypto.randomInt(100000, 999999));
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+const getPinEncryptedPath = () => path.join(app.getPath('userData'), 'session-pin.bin');
+const getPinFallbackPath = () => path.join(app.getPath('userData'), 'session-pin.json');
+
+function saveHostPin(pin) {
+  const clean = String(pin || '').trim();
+  if (!/^\d{6}$/.test(clean)) return;
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    if (safeStorage.isEncryptionAvailable()) {
+      fs.writeFileSync(getPinEncryptedPath(), safeStorage.encryptString(clean), { mode: 0o600 });
+      try { fs.rmSync(getPinFallbackPath(), { force: true }); } catch { /* ignore */ }
+    } else {
+      fs.writeFileSync(getPinFallbackPath(), JSON.stringify({ pin: clean }), { encoding: 'utf8', mode: 0o600 });
+    }
+  } catch {
+    // Keep PIN working in memory if disk write fails
+  }
+}
+
+function loadOrCreateHostPin() {
+  try {
+    const encFile = getPinEncryptedPath();
+    if (fs.existsSync(encFile) && safeStorage.isEncryptionAvailable()) {
+      const dec = safeStorage.decryptString(fs.readFileSync(encFile)).trim();
+      if (/^\d{6}$/.test(dec)) return dec;
+    }
+    const rawFile = getPinFallbackPath();
+    if (fs.existsSync(rawFile)) {
+      const parsed = JSON.parse(fs.readFileSync(rawFile, 'utf8'));
+      const raw = String(parsed?.pin || '').trim();
+      if (/^\d{6}$/.test(raw)) {
+        if (safeStorage.isEncryptionAvailable()) saveHostPin(raw);
+        return raw;
+      }
+    }
+  } catch {
+    // Generate a fresh PIN below if stored data is unreadable
+  }
+  const fresh = generatePin();
+  saveHostPin(fresh);
+  return fresh;
 }
 
 function getLocalNetworkInfo() {
@@ -838,6 +881,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('rd:regenerate-pin', () => {
     hostPin = generatePin();
+    saveHostPin(hostPin);
     return getLocalNetworkInfo();
   });
 
@@ -1187,6 +1231,8 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  // Keep the saved Session PIN locked across restarts until the user clicks Regenerate PIN.
+  hostPin = loadOrCreateHostPin();
   registerIpcHandlers();
   await startHostServer(DEFAULT_PORT);
   createWindow();
