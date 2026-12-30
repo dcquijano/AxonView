@@ -57,7 +57,7 @@ export const PLATFORMS = {
     role: 'Viewer with touch control',
     installSteps: [
       'iOS does not allow installing apps directly from a website link.',
-      'The .ipa is unsigned. Sideload it with AltStore or Sideloadly.',
+      'Use Open in AltStore Classic to sign and install directly, or sideload the unsigned IPA with Sideloadly.',
       'Enter your computer’s Internet ID and session PIN. Approve the connection on your computer.',
       'For LAN, allow local network access and use a TLS certificate trusted by this device.',
     ],
@@ -153,6 +153,7 @@ export function selectReleaseManifest(releases) {
         version,
         url: asset.browser_download_url,
         size: asset.size,
+        digest: asset.digest,
         updatedAt: asset.updated_at,
         source: 'github',
       };
@@ -167,8 +168,9 @@ export function selectReleaseManifest(releases) {
   };
 }
 
-export async function fetchGitHubManifest() {
-  const res = await fetch(GITHUB_RELEASES_API, {
+export async function fetchGitHubManifest({ recent = false } = {}) {
+  const res = await fetch(recent ? GITHUB_RELEASES_API.replace('per_page=100', 'per_page=5') : GITHUB_RELEASES_API, {
+    signal: globalThis.AbortSignal?.timeout?.(15000),
     headers: { Accept: 'application/vnd.github+json' },
     cache: 'no-store',
   });

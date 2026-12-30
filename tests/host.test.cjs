@@ -139,6 +139,7 @@ async function mountHost(t, mode) {
       UpdateNotice: noop, WorkspaceHeader: noop,
     },
     '../data/downloads': { APP_VERSION: 'test' }, '../lib/deviceIdentity': {},
+    '../lib/mobileUpdates': require('../src/lib/mobileUpdates.js'),
     '../lib/shareSource': require('../src/lib/shareSource.js'),
     '../lib/remotePointer': require('../src/lib/remotePointer.js'),
     '../lib/webFileTransfer': require('../src/lib/webFileTransfer.js'),

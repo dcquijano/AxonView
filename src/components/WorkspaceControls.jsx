@@ -18,7 +18,7 @@ export function IconButton({ label, children, ...props }) {
   );
 }
 
-export function WorkspaceHeader({ native, openTool, transfers, unread, checking, onCheck, setupAvailable }) {
+export function WorkspaceHeader({ native, openTool, transfers, unread, checking, onCheck, setupAvailable, hideUpdates }) {
   return (
     <header className="vd-header">
       <div className="vd-wrap vd-bar">
@@ -53,9 +53,11 @@ export function WorkspaceHeader({ native, openTool, transfers, unread, checking,
               <BookOpen />
             </IconButton>
           )}
-          <IconButton label={checking ? 'Checking for updates' : 'Check for updates'} disabled={checking} onClick={onCheck}>
-            {checking ? <LoaderCircle className="animate-spin" /> : <DownloadCloud />}
-          </IconButton>
+          {!hideUpdates && (
+            <IconButton label={checking ? 'Checking for updates' : 'Check for updates'} disabled={checking} onClick={onCheck}>
+              {checking ? <LoaderCircle className="animate-spin" /> : <DownloadCloud />}
+            </IconButton>
+          )}
           {native && <div className="vd-appearance"><ThemePicker /><ChevronDown /></div>}
         </div>
       </div>
@@ -63,7 +65,7 @@ export function WorkspaceHeader({ native, openTool, transfers, unread, checking,
   );
 }
 
-export function UpdateNotice({ update, api, dismiss }) {
+export function UpdateNotice({ update, api, dismiss, installMobile }) {
   const { status, version, latestVersion, downloadUrl, releaseUrl, percent, message, fileName } = update;
   if (status === 'idle') return null;
   const external = downloadUrl || releaseUrl;
@@ -78,13 +80,20 @@ export function UpdateNotice({ update, api, dismiss }) {
     <div className="vd-notice" role={status === 'error' ? 'alert' : 'status'}>
       {status === 'error' ? <AlertCircle /> : <DownloadCloud />}
       <span>{text}</span>
-      {status === 'available' && (external ? (
+      {status === 'available' && (update.apk ? (
+        <button type="button" onClick={installMobile}>{update.ready ? 'Install update' : 'Update now'}</button>
+      ) : update.altStore ? (
+        <>
+          <a href={update.altStore}>Update in AltStore Classic</a>
+          <a href="https://faq.altstore.io/" target="_blank" rel="noreferrer">Setup help</a>
+        </>
+      ) : external ? (
         <a href={external} target="_blank" rel="noreferrer">
           {downloadUrl && ext ? `Download ${ext}` : 'View release'}
         </a>
       ) : <button type="button" onClick={() => api.downloadUpdate()}>Download update</button>)}
       {status === 'downloaded' && <button type="button" onClick={() => api.installUpdate()}>Restart &amp; install</button>}
-      <IconButton label="Dismiss update" onClick={dismiss}><X /></IconButton>
+      {status !== 'preparing' && <IconButton label="Dismiss update" onClick={dismiss}><X /></IconButton>}
     </div>
   );
 }

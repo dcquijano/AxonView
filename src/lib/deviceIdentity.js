@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { fetchGitHubManifest } from '../data/downloads.js';
 import { compareVersions } from './releaseAssets.js';
 
-const VeloxDevice = registerPlugin('VeloxDevice');
+export const VeloxDevice = registerPlugin('VeloxDevice');
 
 export async function requestLanAccess() {
   if (Capacitor.getPlatform() === 'android') await VeloxDevice.requestLanAccess();
@@ -11,7 +11,7 @@ export async function requestLanAccess() {
 export async function checkGitHubUpdate(currentVersion, platform = Capacitor.getPlatform()) {
   const version = currentVersion;
   try {
-    const manifest = await fetchGitHubManifest();
+    const manifest = await fetchGitHubManifest({ recent: platform === 'android' || platform === 'ios' });
     if (!manifest) {
       return { status: 'error', version, message: 'No published release found on GitHub.' };
     }
@@ -26,6 +26,8 @@ export async function checkGitHubUpdate(currentVersion, platform = Capacitor.get
         status: 'available',
         version,
         latestVersion: availableVersion,
+        digest: entry?.digest,
+        size: entry?.size,
         downloadUrl: entry?.url || '',
         fileName: entry?.fileName || '',
         releaseUrl: manifest.releaseUrl,

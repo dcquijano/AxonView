@@ -71,6 +71,16 @@ test('the app toolbar exposes activity counts and omits website navigation', () 
   assert.doesNotMatch(html, /Product Overview|Installer/);
 });
 
+test('phone update notices use the system installer or AltStore instead of a file download', () => {
+  const update = { status: 'available', downloadUrl: 'https://example.com/app.ipa', fileName: 'app.ipa' };
+  const ios = render(UpdateNotice, { update: { ...update, altStore: 'altstore-classic://install?url=test' } });
+  assert.match(ios, /Update in AltStore Classic/);
+  assert.doesNotMatch(ios, /Download IPA|example.com/);
+  const android = render(UpdateNotice, { update: { ...update, apk: {}, ready: true } });
+  assert.match(android, /Install update/);
+  assert.doesNotMatch(android, /href=/);
+});
+
 test('manual Mac updates link to the DMG, Windows updates keep the native action', () => {
   const update = { status: 'available', version: '1.0.0', latestVersion: '1.2.0' };
   const fileName = 'VeloxDesk-1.2.0-universal.dmg';

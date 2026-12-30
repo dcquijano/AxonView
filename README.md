@@ -41,6 +41,15 @@ On the PC, choose the full display under **Screens**, enable **Full control** in
 
 On your phone, check that **Control on** appears above the live video. Tap directly to click, drag with one finger or scroll with two. For a right, middle or double click, select **Right-click**, **Middle** or **2× Click**, then tap the target. Open **Keys** to type. A host can revoke control at any time.
 
+## Phone updates
+
+Install v2.0.2 or later once to enable automatic checks. AxonView checks GitHub after opening while idle, then every six hours while visible. A check that falls due while the app is in the background waits until you return. You can also tap the cloud button while disconnected.
+
+- **Android** prepares the signed APK in the app cache on an unmetered connection. On mobile data, tap **Update now** to fetch it. AxonView verifies the GitHub checksum, package ID, version and signing identity. Tap **Install update** and confirm in Android. The first time, Android may ask you to allow installs from AxonView. No file manager is needed.
+- **iPhone and iPad** use **Update in AltStore Classic** to send the official IPA link directly to AltStore Classic. Set up AltStore Classic and AltServer first, and keep using the same Apple ID for signing. Approve signing and installation there. Users of other sideloading tools must update through those tools. The unsigned IPA cannot silently replace the installed app.
+
+The Android installer permission is for direct GitHub distribution. A Google Play build must omit this permission and use Play's update mechanism.
+
 ## During a session
 
 - **Video** uses WebRTC with capture up to 1920 × 1080 at 30 fps. The host adapts the video bitrate when supported. The viewer shows available live resolution, frame rate, bitrate and round-trip time.

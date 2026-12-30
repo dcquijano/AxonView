@@ -22,6 +22,7 @@ import {
   useDownloadManifest,
 } from '../data/downloads';
 import { PlatformLogo } from './PlatformLogos';
+import { altStoreLink } from '../lib/releaseAssets';
 
 export function LearnMoreModal({ useCase, onClose, onDownload }) {
   return (
@@ -92,6 +93,7 @@ export function DownloadModal({ platform, onClose }) {
   const entry = manifest?.platforms?.[selectedPlatform];
   const available = Boolean(entry?.available);
   const version = available && entry.version;
+  const altStore = selectedPlatform === 'iOS' && altStoreLink(version, entry?.url);
 
   const copyCommand = async () => {
     try {
@@ -196,6 +198,11 @@ export function DownloadModal({ platform, onClose }) {
 
           {available ? (
             <>
+              {altStore && (
+                <a href={altStore} className="w-full inline-flex items-center justify-center gap-2 bg-indigo-600 text-white font-semibold px-3 py-3 rounded-lg">
+                  <ExternalLink className="w-4 h-4" /> Open in AltStore Classic
+                </a>
+              )}
               <a
                 href={entry.url}
                 download={entry.fileName}

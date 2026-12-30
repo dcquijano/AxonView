@@ -32,7 +32,9 @@ import {
 import {
   requestLanAccess,
   checkGitHubUpdate,
+  VeloxDevice,
 } from '../lib/deviceIdentity';
+import { mobileUpdates } from '../lib/mobileUpdates';
 import {
   PEER_PREFIX,
   INTERNET_CHUNK_SIZE,
@@ -137,6 +139,22 @@ export default function RemoteDesktopWorkspace() {
 
   // Windows auto-updater state (shared with Android / iOS / Web GitHub update checker)
   const [updaterState, setUpdaterState] = useState({ status: 'idle', message: '', percent: 0 });
+  const mobileUpdater = useRef(null);
+  const viewerBusy = viewerStatus === 'connecting' || viewerStatus === 'connected';
+  useEffect(() => {
+    if (!isNativeMobile || viewerBusy) return;
+    const controller = mobileUpdates({
+      platform: Capacitor.getPlatform(), version: APP_VERSION, check: checkGitHubUpdate,
+      device: VeloxDevice, notify: setUpdaterState, page: document, win: window,
+      idle: () => !viewerSessionRef.current,
+    });
+    mobileUpdater.current = controller;
+    return () => {
+      controller.stop();
+      mobileUpdater.current = null;
+      setUpdaterState({ status: 'idle' });
+    };
+  }, [isNativeMobile, viewerBusy]);
 
   const [remoteFileReceiveLimit, setRemoteFileReceiveLimit] = useState();
   const [shareError, setShareError] = useState('');
@@ -154,6 +172,7 @@ export default function RemoteDesktopWorkspace() {
   const sharing = useRef(false);
 
   const handleCheckUpdates = async () => {
+    if (isNativeMobile) return mobileUpdater.current?.refresh();
     // macOS ships a DMG for manual installation, Windows uses electron-updater.
     if (api && api.platform !== 'darwin') {
       api.checkForUpdates();
@@ -1469,7 +1488,6 @@ export default function RemoteDesktopWorkspace() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  const viewerBusy = viewerStatus === 'connecting' || viewerStatus === 'connected';
   useEffect(() => {
     if (!viewerBusy && document.fullscreenElement === viewportBoxRef.current && isFullscreen) {
       document.exitFullscreen().catch(() => {});
@@ -1651,7 +1669,8 @@ export default function RemoteDesktopWorkspace() {
         openTool={setOpenToolModal}
         transfers={activeTransferCount}
         unread={unreadChatCount}
-        checking={['checking', 'downloading'].includes(updaterState.status)}
+        checking={['checking', 'downloading', 'preparing'].includes(updaterState.status)}
+        hideUpdates={isNativeMobile && viewerBusy}
         onCheck={handleCheckUpdates}
       />
       <div className="vd-wrap vd-content">
@@ -1665,7 +1684,11 @@ export default function RemoteDesktopWorkspace() {
               target?.scrollIntoView({ block: 'center' });
             })} />
         )}
-        <UpdateNotice update={updaterState} api={api} dismiss={() => setUpdaterState({ status: 'idle' })} />
+        {!(isNativeMobile && viewerBusy) && (
+          <UpdateNotice update={updaterState} api={api}
+            installMobile={() => mobileUpdater.current?.install(updaterState)}
+            dismiss={() => setUpdaterState({ status: 'idle' })} />
+        )}
         {isElectron && (
           <DeviceStrip info={hostInfo} setInfo={setHostInfo} api={api}
             deviceId={formatDeviceId(internetDeviceId)} status={internetHostStatus}

@@ -16,6 +16,12 @@ export function compareVersions(a, b) {
   return 0;
 }
 
+export function altStoreLink(version, url) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return null;
+  const expected = `https://github.com/dcquijano/AxonView/releases/download/v${version}/AxonView-${version}.ipa`;
+  return url === expected ? `altstore-classic://install?url=${encodeURIComponent(expected)}` : null;
+}
+
 export function identifyInstaller(name) {
   for (const [platform, pattern] of Object.entries(INSTALLERS)) {
     const version = pattern.exec(name)?.[1];
