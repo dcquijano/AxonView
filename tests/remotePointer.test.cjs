@@ -4,7 +4,7 @@ const { bindRemotePointer, videoPoint } = require('../src/lib/remotePointer.js')
 const { InputController } = require('../electron/inputController.cjs');
 
 // A 16:9 display inside a taller phone player, with a letterbox above and below.
-function setup(t, mode = 0) {
+function setup(t, mode = 0, isCongested) {
   const win = new EventTarget();
   const video = Object.assign(new EventTarget(), {
     ownerDocument: { defaultView: win }, videoWidth: 1920, videoHeight: 1080,
@@ -14,6 +14,7 @@ function setup(t, mode = 0) {
   const lines = [];
   ctrl.sendLine = line => lines.push(line);
   const cleanup = bindRemotePointer(video, {
+    isCongested,
     send: event => ctrl.handleEvent(event, { x: -1920, y: 0, width: 1920, height: 1080 }),
     focus() {}, getMode: () => mode, resetMode: () => { mode = 0; },
   });
@@ -85,6 +86,39 @@ test('drag ends at the last pixel and capture loss, blur or cleanup releases hel
     fire('pointerup', 100, 125);
     assert.deepEqual(lines, ['M -1440 270', 'D 0', 'U 0']);
   }
+});
+
+test('a congested drag retains only the newest position and releases immediately', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let busy = true;
+  const { fire, lines } = setup(t, 0, () => busy);
+  fire('pointerdown', 100, 125);
+  for (let x = 110; x <= 260; x++) fire('pointermove', x, 215);
+  t.mock.timers.tick(32);
+  assert.deepEqual(lines, ['M -1440 270', 'D 0']);
+  busy = false;
+  t.mock.timers.tick(16);
+  assert.deepEqual(lines, ['M -1440 270', 'D 0', 'M -480 810']);
+  busy = true;
+  fire('pointermove', 180, 170);
+  fire('pointerup', 100, 125);
+  busy = false;
+  t.mock.timers.tick(100);
+  assert.deepEqual(lines.slice(3), ['M -1440 270', 'U 0']);
+});
+
+test('a cancelled gesture cannot send a delayed move after the next tap', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let busy = true;
+  const { fire, lines } = setup(t, 0, () => busy);
+  fire('pointerdown', 100, 125);
+  fire('pointermove', 180, 170);
+  fire('pointercancel', 180, 170);
+  fire('pointerdown', 260, 215);
+  fire('pointerup', 260, 215);
+  busy = false;
+  t.mock.timers.tick(100);
+  assert.deepEqual(lines, ['M -1440 270', 'D 0', 'U 0', 'M -480 810', 'D 0', 'U 0']);
 });
 
 test('Windows ignores pointer input without a target or valid display bounds', () => {

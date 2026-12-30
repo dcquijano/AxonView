@@ -3,11 +3,6 @@
 const { app } = require('electron');
 
 let autoUpdater = null;
-try {
-  ({ autoUpdater } = require('electron-updater'));
-} catch {
-  autoUpdater = null;
-}
 
 class AppUpdater {
   constructor(emit) {
@@ -16,7 +11,13 @@ class AppUpdater {
   }
 
   init() {
-    if (this.configured || !autoUpdater || !app.isPackaged) return;
+    if (this.configured || !app.isPackaged) return;
+    try {
+      ({ autoUpdater } = require('electron-updater'));
+    } catch {
+      return;
+    }
+    if (!autoUpdater) return;
     this.configured = true;
 
     autoUpdater.autoDownload = false;
@@ -87,6 +88,7 @@ class AppUpdater {
       this.emit(payload);
       return payload;
     }
+    this.init();
     if (!autoUpdater) {
       const payload = {
         status: 'error',
@@ -96,7 +98,6 @@ class AppUpdater {
       this.emit(payload);
       return payload;
     }
-    this.init();
     try {
       await autoUpdater.checkForUpdates();
       return { ok: true };

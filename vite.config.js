@@ -12,6 +12,24 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(pkg.version || '1.0.0'),
   },
   plugins: [react(), tailwindcss(), downloadsPlugin()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('node_modules/peerjs/')) return 'peerjs'
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/scheduler/')
+          ) {
+            return 'react-vendor'
+          }
+          if (id.includes('node_modules/lucide-react/')) return 'icons'
+        },
+      },
+    },
+  },
   server: {
     watch: {
       // Native build outputs change constantly during Electron/Android/iOS builds;

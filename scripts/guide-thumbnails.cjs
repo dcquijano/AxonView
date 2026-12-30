@@ -11,6 +11,10 @@ try {
   for (const file of fs.readdirSync(root).filter(name => name.endsWith('.png'))) {
     const source = nativeImage.createFromPath(path.join(root, file));
     if (source.isEmpty()) throw new Error('Cannot read ' + file);
+    // Keep the full dimensions for guide crops. Zoom uses the original PNG.
+    if (file === 'desktop-dark.png') {
+      fs.writeFileSync(path.join(output, 'overview.jpg'), source.toJPEG(88));
+    }
     const thumb = source.resize({ width: 184, quality: 'best' });
     fs.writeFileSync(path.join(output, path.basename(file, '.png') + '.jpg'), thumb.toJPEG(82));
   }

@@ -4,14 +4,15 @@ import { ChevronLeft, ChevronRight, Maximize2, Monitor, Smartphone, X, ZoomIn, Z
 import { DEVICE_PREVIEWS, PREVIEWS, previewUrl, thumbnailUrl } from '../data/previews';
 import '../previews.css';
 
-// Use the same full-resolution screenshot for the close-up and the expandable view.
+const inlineUrl = id => id === 'desktop-dark' ? thumbnailUrl('overview') : previewUrl(id);
+
 function Detail({ id, rect, highlight }) {
   const [left, top, width, height] = rect;
   const [x, y, w, h] = highlight || [];
   const frameWidth = Math.min(86, 86 * (820 / 1340) * width / height);
   return (
     <span className="tour-detail" style={{ width: frameWidth + '%', aspectRatio: width / height }}>
-      <img alt="" src={previewUrl(id)} loading="lazy" style={{
+      <img alt="" src={inlineUrl(id)} loading="lazy" decoding="async" style={{
         width: 1340 / width * 100 + '%', left: -left / width * 100 + '%', top: -top / height * 100 + '%',
       }} />
       {highlight && <span className="tour-highlight" style={{
@@ -37,7 +38,7 @@ function ScreenshotDialog({ id, onDismiss }) {
           <button type="button" aria-label="Close screenshot" onClick={onDismiss}><X /></button>
         </div>
         <div className={`tour-scroll ${zoom ? 'tour-zoom' : ''}`} data-phone={preview.phone} tabIndex={0}>
-          <img src={previewUrl(id)} alt={preview.alt} />
+          <img src={previewUrl(id)} alt={preview.alt} decoding="async" />
         </div>
       </div>
     </SiteDialog>
@@ -59,8 +60,8 @@ export function PreviewImage({ id, rect, highlight, priority = false }) {
           </span>
         )}
         <span key={id} className={rect ? 'tour-scene tour-background' : 'tour-scene'}>
-          <img src={previewUrl(id)} alt={preview.alt}
-            loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : 'auto'} />
+          <img src={inlineUrl(id)} alt={preview.alt}
+            loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : 'auto'} decoding="async" />
         </span>
         {rect && <Detail id={id} rect={rect} highlight={highlight} />}
         <span className="tour-expand"><Maximize2 /></span>

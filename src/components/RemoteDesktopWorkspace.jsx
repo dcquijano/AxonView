@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Peer } from 'peerjs';
+import { loadPeer } from '../lib/peerLoader';
 import { lanUrl } from '../lib/lanUrl';
 import { createViewerSession } from '../lib/viewerSession';
 import {
@@ -83,6 +83,8 @@ export default function RemoteDesktopWorkspace() {
   const [selectedSourceId, setSelectedSourceId] = useState('');
   const [sourceKind, setSourceKind] = useState('screen');
   const [loadingSources, setLoadingSources] = useState(false);
+  const [windowsLoaded, setWindowsLoaded] = useState(false);
+  const [HostPeer, setHostPeer] = useState(null);
   const [connectedViewer, setConnectedViewer] = useState(null);
 
   // Viewer state (Electron + Android + iOS + Web)
@@ -369,11 +371,12 @@ export default function RemoteDesktopWorkspace() {
     }
   }, []);
 
-  const refreshSources = useCallback(async () => {
+  const refreshSources = useCallback(async (includeWindows = true) => {
     if (!api) return;
     setLoadingSources(true);
     try {
-      const list = await api.getSources();
+      const list = await api.getSources(includeWindows);
+      setWindowsLoaded(includeWindows);
       setSources(list);
       sourcesRef.current = list;
       if (!hasInitializedSources.current) {
@@ -468,9 +471,13 @@ export default function RemoteDesktopWorkspace() {
     [api]
   );
 
-  const attachViewerStream = useCallback((attempt, stream) => {
+  const attachViewerStream = useCallback((attempt, stream, receiver) => {
     const video = remoteVideoRef.current;
     if (!attempt.isCurrent() || !video || !stream) return;
+    // Ask for low-delay playout where supported. WebRTC still handles jitter.
+    if (receiver?.track?.kind === 'video' && 'jitterBufferTarget' in receiver) {
+      try { receiver.jitterBufferTarget = 0; } catch { /* WebView default */ }
+    }
     const active = () => attempt.isCurrent() && video.srcObject === stream;
     video.onplaying = () => {
       if (active() && video.readyState >= 2) attempt.firstFrame();
@@ -529,7 +536,7 @@ export default function RemoteDesktopWorkspace() {
             };
           };
           pc.ontrack = (event) => {
-            if (current()) attachViewerStream(attempt, event.streams[0]);
+            if (current()) attachViewerStream(attempt, event.streams[0], event.receiver);
           };
           pc.onicecandidate = (e) => {
             if (current() && e.candidate) {
@@ -674,13 +681,25 @@ export default function RemoteDesktopWorkspace() {
     }
   };
 
+  // A desktop host listens immediately. LAN-only viewers can skip PeerJS.
+  useEffect(() => {
+    if (!isElectron) return;
+    let active = true;
+    loadPeer().then(Peer => {
+      if (active) setHostPeer(() => Peer);
+    }).catch(() => {
+      if (active) setInternetHostStatus('error');
+    });
+    return () => { active = false; };
+  }, [isElectron]);
+
   // Internet Host (PeerJS) listener — allows phone/PC on ANY Wi-Fi or mobile data to connect
   useEffect(() => {
-    if (!api || !internetDeviceId) return undefined;
+    if (!api || !internetDeviceId || !HostPeer) return undefined;
 
     let disposed = false;
     setInternetHostStatus('connecting');
-    const peer = new Peer(`${PEER_PREFIX}${internetDeviceId}`, {
+    const peer = new HostPeer(`${PEER_PREFIX}${internetDeviceId}`, {
       config: { iceServers: buildIceServers(turnConfigRef.current) },
     });
     internetHostPeerRef.current = peer;
@@ -920,6 +939,7 @@ export default function RemoteDesktopWorkspace() {
     applyChatEvent,
     cleanupInternetHostSession,
     getInternetHostFiles,
+    HostPeer,
     internetDeviceId,
     shareSource,
   ]);
@@ -935,7 +955,7 @@ export default function RemoteDesktopWorkspace() {
         setIncomingRequest(info.pendingRequests[0]);
       }
     });
-    refreshSources();
+    refreshSources(false);
 
     const unsubState = api.onHostState((info) => setHostInfo(info));
     const unsubJoined = api.onHostViewerJoined((viewer) => {
@@ -1153,14 +1173,19 @@ export default function RemoteDesktopWorkspace() {
     ws.onclose = (event) => attempt.fail('Connection to the host closed.', event?.code === 1006);
   };
 
-  const connectViaInternet = (attempt) => {
+  const connectViaInternet = async (attempt) => {
     const targetPeerId = normalizePeerId(remoteDeviceId);
     if (!targetPeerId || !/^\d{9}$/.test(targetPeerId.slice(PEER_PREFIX.length))) {
       attempt.fail('Please enter the PC’s 9-digit Internet ID.');
       return;
     }
 
-    const peer = new Peer({ config: { iceServers: buildIceServers(turnConfigRef.current) } });
+    const Peer = await loadPeer();
+    if (!attempt.isCurrent()) return;
+    // A fresh local ID skips the signaling server's ID allocation request.
+    const id = globalThis.crypto?.randomUUID?.();
+    const options = { config: { iceServers: buildIceServers(turnConfigRef.current), iceCandidatePoolSize: 1 } };
+    const peer = id ? new Peer(`viewer-${id}`, options) : new Peer(options);
     internetViewerPeerRef.current = peer;
     peer.on('error', (err) => {
       // PeerJS signaling can go offline without interrupting a live P2P session.
@@ -1182,7 +1207,10 @@ export default function RemoteDesktopWorkspace() {
           name: call.metadata.sourceName || 'Remote Screen',
         });
       }
-      call.on('stream', (stream) => attachViewerStream(attempt, stream));
+      call.on('stream', (stream) => {
+        const receiver = call.peerConnection?.getReceivers?.().find(r => r.track?.kind === 'video');
+        attachViewerStream(attempt, stream, receiver);
+      });
       call.on('iceStateChanged', (state) => attempt.mediaState(state));
       call.on('error', () => attempt.fail('The video connection was lost.', call.peerConnection?.iceConnectionState === 'failed'));
       call.on('close', () => attempt.fail('The host stopped sharing its screen.'));
@@ -1311,6 +1339,7 @@ export default function RemoteDesktopWorkspace() {
     }
     if (viewerTransportRef.current === 'internet') {
       if (internetViewerConnRef.current?.open) {
+        internetViewerFilesRef.current?.prioritizeInput();
         internetViewerConnRef.current.send({ type: 'input', event: evt });
       }
       return;
@@ -1329,6 +1358,11 @@ export default function RemoteDesktopWorkspace() {
         !remoteAllowsControl || remoteSourceInfo.kind !== 'screen') return;
     return bindRemotePointer(video, {
       send: sendControlEvent,
+      isCongested: () => {
+        const conn = internetViewerConnRef.current;
+        const channel = conn?.dataChannel ?? viewerDcRef.current ?? webWsRef.current;
+        return conn?.bufferSize > 0 || channel?.bufferedAmount > 4096;
+      },
       focus: () => viewportBoxRef.current?.focus({ preventScroll: true }),
       getMode: () => touchMode.current,
       resetMode: () => { touchMode.current = 0; setTouchButton(0); },
@@ -1665,6 +1699,7 @@ export default function RemoteDesktopWorkspace() {
                     <span className="vd-field">
                       <Monitor />
                       <input id="rd-device-id" name="remoteDeviceId" disabled={viewerBusy} type="text"
+                        onFocus={() => loadPeer().catch(() => {})}
                         inputMode="numeric" value={remoteDeviceId} onChange={e => setRemoteDeviceId(e.target.value)}
                         placeholder="000 000 000" required />
                     </span>
@@ -1991,7 +2026,7 @@ export default function RemoteDesktopWorkspace() {
               <div className="vd-surface vd-sharing">
                 <div className="vd-row">
                   <h2 className="vd-heading"><ScreenShare /> Screen sharing</h2>
-                  <IconButton label="Refresh screens and windows" onClick={refreshSources} disabled={loadingSources}>
+                  <IconButton label="Refresh screens and windows" onClick={() => refreshSources()} disabled={loadingSources}>
                     <RefreshCw className={loadingSources ? 'animate-spin' : ''} />
                   </IconButton>
                 </div>
@@ -2006,10 +2041,14 @@ export default function RemoteDesktopWorkspace() {
                 <div className="vd-source-tabs" role="group" aria-label="Source type">
                   {['screen', 'window'].map(kind => (
                     <button key={kind} type="button" ref={sourceKind === kind ? sharingTab : null}
-                      aria-pressed={sourceKind === kind} onClick={() => setSourceKind(kind)}>
+                      disabled={kind === 'window' && loadingSources && !windowsLoaded}
+                      aria-pressed={sourceKind === kind} onClick={() => {
+                        setSourceKind(kind);
+                        if (kind === 'window' && !windowsLoaded) refreshSources();
+                      }}>
                       {kind === 'screen'
                         ? <>Screens <span>{screenSources.length}</span></>
-                        : <>Windows <span>{windowSources.length}</span></>}
+                        : <>Windows {windowsLoaded && <span>{windowSources.length}</span>}</>}
                     </button>
                   ))}
                 </div>
@@ -2029,7 +2068,7 @@ export default function RemoteDesktopWorkspace() {
                           <button key={source.id} type="button" onClick={() => handleSelectSource(source)}
                             className="vd-source" aria-pressed={active} disabled={switching} title={source.name}>
                             <div className="vd-thumbnail">
-                              {source.thumbnail ? <img src={source.thumbnail} alt="" /> : <SourceIcon />}
+                              {source.thumbnail ? <img src={source.thumbnail} alt="" loading="lazy" decoding="async" /> : <SourceIcon />}
                               {active && <span className="vd-tick"><Check /></span>}
                             </div>
                             <div className="vd-source-name">

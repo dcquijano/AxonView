@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   startHost: (port) => ipcRenderer.invoke('rd:start-host', port),
   stopHost: () => ipcRenderer.invoke('rd:stop-host'),
   disconnectViewer: () => ipcRenderer.invoke('rd:disconnect-viewer'),
-  getSources: () => ipcRenderer.invoke('rd:get-sources'),
+  getSources: (includeWindows = true) => ipcRenderer.invoke('rd:get-sources', includeWindows),
   setActiveBounds: (bounds) => ipcRenderer.send('rd:set-active-bounds', bounds),
   flashWindow: (active) => ipcRenderer.send('rd:flash-window', Boolean(active)),
   hostSendSignal: (msg) => ipcRenderer.send('rd:host-send-signal', msg),

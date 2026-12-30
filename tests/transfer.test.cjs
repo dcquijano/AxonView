@@ -29,6 +29,28 @@ test('LAN respects mobile, browser, desktop and legacy viewer capabilities', () 
   assert.equal(toViewer(null).unknownViewer, true);
 });
 
+test('Internet uploads leave room for control events then resume full chunks in order', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+  const sent = [];
+  const sender = new WebFileTransfer({ send: msg => sent.push(msg), emit() {}, chunkSize: 32768 });
+  const bytes = Buffer.alloc(100000);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+  sender.sendFiles([new File([bytes], 'notes.bin')]);
+  const { id } = sent.shift();
+  sender.prioritizeInput();
+  sender.handleMessage({ type: 'file-accept', id });
+  await new Promise(resolve => setImmediate(resolve));
+  const chunks = () => sent.filter(m => m.type === 'file-chunk').map(m => Buffer.from(m.data, 'base64'));
+  assert.deepEqual(chunks().map(c => c.length), [8192, 8192]);
+  t.mock.timers.tick(1600);
+  sender.handleMessage({ type: 'file-ack', id, index: 0, received: 8192 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(chunks()[2].length, 32768);
+  assert.deepEqual(Buffer.concat(chunks()), bytes);
+  assert.equal(sent.at(-1).type, 'file-complete');
+  sender.handleMessage({ type: 'file-done', id, ok: true });
+});
+
 test('web transport checks the receive cap and permission before accepting a file', () => {
   const messages = [];
   let enabled = true;

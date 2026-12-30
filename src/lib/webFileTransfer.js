@@ -93,7 +93,14 @@ export class WebFileTransfer {
     this.canReceive = canReceive;
     this.save = save;
     this.chunkSize = chunkSize;
+    this.interactiveUntil = 0;
     this.transfers = new Map();
+  }
+
+  // Only Internet viewers share a reliable channel for uploads and input.
+  // After a tap or keystroke, let queued chunks drain before adding more.
+  prioritizeInput() {
+    this.interactiveUntil = Date.now() + 1500;
   }
 
   _send(msg) {
@@ -325,7 +332,10 @@ export class WebFileTransfer {
     t.pumping = true;
     try {
       while (!t.finished && t.status === 'active' && t.inflight < WINDOW && t.sent < t.size) {
-        const end = Math.min(t.sent + this.chunkSize, t.size);
+        const interactive = Date.now() < this.interactiveUntil;
+        if (interactive && t.inflight >= 2) break;
+        const chunkSize = interactive ? Math.min(this.chunkSize, 8192) : this.chunkSize;
+        const end = Math.min(t.sent + chunkSize, t.size);
         const buffer = await t.file.slice(t.sent, end).arrayBuffer();
         if (t.finished) break;
         const bytes = new Uint8Array(buffer);

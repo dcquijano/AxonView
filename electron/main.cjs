@@ -10,6 +10,7 @@ const {
   Menu,
   Notification,
   nativeImage,
+  nativeTheme,
   safeStorage,
 } = require('electron');
 const path = require('path');
@@ -940,11 +941,11 @@ function registerIpcHandlers() {
     return getLocalNetworkInfo();
   });
 
-  ipcMain.handle('rd:get-sources', async () => {
+  ipcMain.handle('rd:get-sources', async (_event, includeWindows = true) => {
     const sources = await desktopCapturer.getSources({
-      types: ['screen', 'window'],
+      types: includeWindows ? ['screen', 'window'] : ['screen'],
       thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: true,
+      fetchWindowIcons: false,
     });
     const displays = screen.getAllDisplays();
 
@@ -977,6 +978,11 @@ function registerIpcHandlers() {
   ipcMain.on('rd:set-active-bounds', (_e, bounds) => {
     if (activeDisplayBounds) inputController.releaseAll();
     activeDisplayBounds = bounds || null;
+    // Start the Windows input helper while the approved display's video
+    // negotiates, so the first tap need not wait for it to initialize.
+    if (activeDisplayBounds && allowRemoteControl && (activeViewerWs || internetSession)) {
+      inputController.ensureStarted();
+    }
   });
 
   ipcMain.on('rd:flash-window', (_e, active) => {
@@ -1153,7 +1159,7 @@ function createWindow() {
     minWidth: 980,
     minHeight: 680,
     title: 'AxonView Remote Desktop — Screen sharing',
-    backgroundColor: '#ffffff',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1120' : '#ffffff',
     autoHideMenuBar: true,
     icon: path.join(__dirname, '../build/icon.png'),
     webPreferences: {
@@ -1232,13 +1238,14 @@ app.on('second-instance', () => {
   restoreMainWindow();
 });
 
-app.whenReady().then(async () => {
+app.whenReady().then(() => {
   // Keep the saved Session PIN locked across restarts until the user clicks Regenerate PIN.
   hostPin = loadOrCreateHostPin();
   registerIpcHandlers();
-  await startHostServer(DEFAULT_PORT);
   createWindow();
   createSystemTray();
+  // Start the HTTPS/WSS LAN server concurrently so first paint is not blocked on TLS setup.
+  void startHostServer(DEFAULT_PORT);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

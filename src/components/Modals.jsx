@@ -41,7 +41,7 @@ export function LearnMoreModal({ useCase, onClose, onDownload }) {
           </button>
         </div>
 
-        <img src={useCase.image} alt="" className="w-full h-36 sm:h-48 object-cover" />
+        <img src={useCase.image} alt="" loading="lazy" decoding="async" className="w-full h-36 sm:h-48 object-cover" />
         <div className="p-5 sm:p-6 space-y-4">
           <h3 className="text-xl font-bold text-slate-900">{useCase.title}</h3>
           <p className="text-sm text-slate-600 leading-relaxed">

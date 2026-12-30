@@ -16,11 +16,32 @@ export function videoPoint(video, x, y, clamp = false) {
 
 // A single pointer stream handles phones, pens and mice. Do not also listen
 // for compatibility mouse events synthesized by mobile browsers after a tap.
-export function bindRemotePointer(video, { send, focus, getMode, resetMode }) {
+export function bindRemotePointer(video, { send, focus, getMode, resetMode, isCongested = () => false }) {
   const fingers = new Map();
   let press = null;
   let scroll = null;
   let lastMove = -Infinity;
+  let pendingMove;
+  let timer;
+  // Keep a single latest position. A slow link should not replay a trail of
+  // stale positions before delivering the next click or button release.
+  function discardMove() {
+    clearTimeout(timer);
+    timer = pendingMove = undefined;
+  }
+  function flushMove() {
+    timer = undefined;
+    const now = performance.now();
+    const wait = isCongested() ? 16 : 16 - (now - lastMove);
+    if (wait > 0) {
+      timer = setTimeout(flushMove, Math.ceil(wait));
+      return;
+    }
+    lastMove = now;
+    const coords = pendingMove;
+    pendingMove = undefined;
+    send({ kind: 'mousemove', ...coords });
+  }
   const point = (e, clamp) => videoPoint(video, e.clientX, e.clientY, clamp);
   const midpoint = () => {
     const [a, b] = fingers.values();
@@ -31,6 +52,7 @@ export function bindRemotePointer(video, { send, focus, getMode, resetMode }) {
     send({ kind: 'mousedown', ...press.start, button: press.button });
   }
   function release() {
+    discardMove();
     if (press?.held) send({ kind: 'mouseup', button: press.button });
     press = null;
   }
@@ -40,6 +62,8 @@ export function bindRemotePointer(video, { send, focus, getMode, resetMode }) {
     if (!touch && (press || fingers.size || ![0, 1, 2].includes(e.button))) return;
     const start = point(e);
     if (!start && !fingers.size) return;
+    discardMove();
+    lastMove = -Infinity;
     video.setPointerCapture?.(e.pointerId);
     if (touch) {
       fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -79,9 +103,9 @@ export function bindRemotePointer(video, { send, focus, getMode, resetMode }) {
       if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
       down();
     }
-    if (e.timeStamp - lastMove < 16) return;
-    lastMove = e.timeStamp;
-    send({ kind: 'mousemove', ...coords });
+    if (press) press.moved = true;
+    pendingMove = coords;
+    if (timer === undefined) flushMove();
   }
   function end(e) {
     if (fingers.delete(e.pointerId)) scroll = fingers.size === 2 ? midpoint() : null;
@@ -90,7 +114,7 @@ export function bindRemotePointer(video, { send, focus, getMode, resetMode }) {
       if (!press.held) down();
       else {
         const coords = point(e, true);
-        if (coords && (e.clientX !== press.x || e.clientY !== press.y)) {
+        if (coords && (press.moved || e.clientX !== press.x || e.clientY !== press.y)) {
           send({ kind: 'mousemove', ...coords });
         }
       }

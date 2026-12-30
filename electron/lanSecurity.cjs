@@ -3,7 +3,6 @@ const path = require('node:path');
 const tls = require('node:tls');
 const net = require('node:net');
 const { X509Certificate, createHash, createPrivateKey, randomUUID, timingSafeEqual } = require('node:crypto');
-const { generate } = require('selfsigned');
 const { lanUrl } = require('./lanUrl.mjs');
 
 function readCertificate(pem, hostname) {
@@ -42,6 +41,7 @@ async function hostIdentity(userData, hostname, addresses, env = process.env) {
       }
     }
     if (!cert) {
+      const { generate } = require('selfsigned');
       const material = await generate([{ name: 'commonName', value: hostname }], {
         keyType: 'ec', curve: 'P-256', algorithm: 'sha256',
         extensions: [

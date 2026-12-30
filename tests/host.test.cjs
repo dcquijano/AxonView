@@ -67,7 +67,10 @@ async function mountHost(t, mode) {
   const api = new Proxy({
     isElectron: true,
     getInfo: async () => ({ pin: '123456', requireApproval: false, allowRemoteControl: true }),
-    getSources: async () => [screen, app],
+    getSources: async includeWindows => {
+      (host.scans ??= []).push(includeWindows);
+      return includeWindows ? [screen, app] : [screen];
+    },
     setActiveBounds: bounds => host.bounds.push(bounds),
     reserveInternet: async () => true,
     releaseInternet: () => { host.ended++; },
@@ -101,7 +104,12 @@ async function mountHost(t, mode) {
     close() {}
   }
   class Peer extends EventEmitter {
-    constructor() { super(); host.peer = this; }
+    constructor(id, options) {
+      super();
+      this.id = id;
+      this.options = options;
+      host.peer = this;
+    }
     call(id, stream) {
       const peerConnection = new PeerConnection();
       peerConnection.addTrack(stream.getVideoTracks()[0]);
@@ -111,7 +119,11 @@ async function mountHost(t, mode) {
   }
   const noop = () => null;
   const imports = {
-    react: ui.hooks, peerjs: { Peer }, 'lucide-react': require('lucide-react'),
+    react: ui.hooks, 'lucide-react': require('lucide-react'),
+    '../lib/peerLoader': { loadPeer: async () => {
+      if (host.delay) await host.delay;
+      return Peer;
+    } },
     '@capacitor/core': { Capacitor: { isNativePlatform: () => false } },
     './VideoMetrics': { useAdaptiveVideo: noop, VideoMetrics: noop },
     './SessionTools': {
@@ -146,7 +158,21 @@ async function mountHost(t, mode) {
   t.after(ui.unmount);
   await render();
   await render();
+  host.startViewer = async () => {
+    const type = (id, value) => ui.find(el => el.props.id === id).props.onChange({ target: { value } });
+    type('rd-device-id', '876 543 210');
+    type('rd-pin', '123456');
+    await render();
+    ui.find(el => el.type === 'form').props.onSubmit({ preventDefault() {} });
+    await render();
+  };
+  host.cancelViewer = async () => {
+    ui.find(el => el.props.className === 'vd-cta vd-stop').props.onClick();
+    await render();
+  };
   host.select = async (source) => {
+    ui.find(el => el.type === 'button' && el.key === source.kind).props.onClick();
+    await render();
     ui.find(el => el.type === 'button' && el.key === source.id).props.onClick();
     await render();
   };
@@ -168,6 +194,38 @@ async function mountHost(t, mode) {
   };
   return host;
 }
+
+test('Internet viewer skips ID allocation and uses a fresh identifier on reconnect', async t => {
+  const host = await mountHost(t, 'Internet');
+  await host.startViewer();
+  const first = host.peer.id;
+  assert.match(first, /^viewer-[a-f0-9-]{36}$/);
+  assert.equal(host.peer.options.config.iceCandidatePoolSize, 1);
+  await host.cancelViewer();
+  await host.startViewer();
+  assert.notEqual(first, host.peer.id);
+});
+
+test('cancelling while the viewer module loads prevents a late connection', async t => {
+  const host = await mountHost(t, 'Internet');
+  const original = host.peer;
+  let resolve;
+  host.delay = new Promise(done => { resolve = done; });
+  await host.startViewer();
+  await host.cancelViewer();
+  resolve();
+  await new Promise(done => setImmediate(done));
+  assert.equal(host.peer, original);
+});
+
+test('capture screens first and only scan windows on first use', async t => {
+  const host = await mountHost(t, 'LAN');
+  assert.deepEqual(host.scans, [false]);
+  await host.select(app);
+  await host.select(screen);
+  await host.select(app);
+  assert.deepEqual(host.scans, [false, true]);
+});
 
 for (const mode of ['LAN', 'Internet']) {
   test(mode + ' never substitutes a full display for an unavailable window', async t => {

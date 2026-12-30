@@ -61,6 +61,7 @@
     },
     "files": [
       "dist/**/*",
+      "!dist/images/*.jpg",
       "electron/**/*",
       "build/icon.png",
       "build/icon.ico"
