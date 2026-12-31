@@ -56,6 +56,7 @@ export const PRESET_IDS = ['auto', 'saver', 'balanced', 'high', 'gaming'];
 
 export const DEFAULT_SETTINGS = Object.freeze({
   layout: 'productivity',
+  lang: 'en',
   videoPreset: 'auto',
   prefer60Fps: false,
   pointerSpeed: 1.25,
@@ -65,6 +66,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   qualityBadge: true,
   shortcuts: ['copy', 'paste', 'undo', 'altTab', 'esc', 'enter'],
   gamePad: 'wasd',
+  padScale: 1,
+  padOffsetX: 0,
+  padOffsetY: 0,
+  actionsOffsetX: 0,
+  actionsOffsetY: 0,
 });
 
 const clampNumber = (value, min, max, fallback) => {
@@ -79,6 +85,7 @@ export function cleanSettings(raw) {
     : [...DEFAULT_SETTINGS.shortcuts];
   return {
     layout: LAYOUTS.includes(s.layout) ? s.layout : DEFAULT_SETTINGS.layout,
+    lang: s.lang === 'fil' ? 'fil' : 'en',
     videoPreset: PRESET_IDS.includes(s.videoPreset) ? s.videoPreset : DEFAULT_SETTINGS.videoPreset,
     prefer60Fps: Boolean(s.prefer60Fps),
     pointerSpeed: clampNumber(s.pointerSpeed, 0.5, 3, DEFAULT_SETTINGS.pointerSpeed),
@@ -88,6 +95,11 @@ export function cleanSettings(raw) {
     qualityBadge: s.qualityBadge !== false,
     shortcuts,
     gamePad: GAME_PADS[s.gamePad] ? s.gamePad : DEFAULT_SETTINGS.gamePad,
+    padScale: clampNumber(s.padScale, 0.75, 1.4, 1),
+    padOffsetX: clampNumber(s.padOffsetX, -120, 120, 0),
+    padOffsetY: clampNumber(s.padOffsetY, -120, 120, 0),
+    actionsOffsetX: clampNumber(s.actionsOffsetX, -120, 120, 0),
+    actionsOffsetY: clampNumber(s.actionsOffsetY, -120, 120, 0),
   };
 }
 

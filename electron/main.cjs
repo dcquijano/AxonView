@@ -33,6 +33,14 @@ const { InputController } = require('./inputController.cjs');
 const { FileTransferEndpoint } = require('./fileTransfer.cjs');
 const { AppUpdater } = require('./updater.cjs');
 const { createAnnotationOverlay } = require('./annotationOverlay.cjs');
+const {
+  generateTotpSecret,
+  verifyTotpCode,
+  otpauthUri,
+  generateBackupCodes,
+  consumeBackupCode,
+} = require('./totp.cjs');
+const { createActivityLog } = require('./activityLog.cjs');
 
 // Override with VELOXDESK_PORT to run a second instance on the same PC (useful for testing).
 const DEFAULT_PORT = Number(process.env.VELOXDESK_PORT) || 47890;
@@ -197,9 +205,16 @@ const DISK_LIMIT = 4 * 1024 ** 3;
 let wss = null;
 let hostPort = DEFAULT_PORT;
 let hostPin = generatePin();
+let pinTtl = 'never'; // 'never' | '15m' | '1h' | '24h' | 'after-session'
+let pinExpiresAt = 0;
 let allowRemoteControl = process.platform === 'win32';
 let allowFileTransfer = true;
+let allowClipboard = true;
 let requireApproval = true;
+let activityLog = null;
+const PIN_TTL_MS = { '15m': 15 * 60 * 1000, '1h': 60 * 60 * 1000, '24h': 24 * 60 * 60 * 1000 };
+let pendingTotpSecret = '';
+let totpConfig = { enabled: false, secret: '', backupHashes: [], lastUsedStep: -1 };
 let activeDisplayBounds = null;
 let activeViewerWs = null;
 let activeViewerInfo = null;
@@ -229,12 +244,14 @@ const hostFiles = new FileTransferEndpoint({
   emit: (evt) => notifyRenderer('rd:file-event', { ...evt, channel: 'host' }),
   getSaveDir: getReceiveDir,
   isReceiveAllowed: () => allowFileTransfer,
+  indexPath: path.join(app.getPath('userData'), 'file-partials-host.json'),
 });
 const viewerFiles = new FileTransferEndpoint({
   send: socketSender(() => viewerClientWs),
   emit: (evt) => notifyRenderer('rd:file-event', { ...evt, channel: 'viewer' }),
   getSaveDir: getReceiveDir,
   isReceiveAllowed: () => allowFileTransfer,
+  indexPath: path.join(app.getPath('userData'), 'file-partials-viewer.json'),
 });
 const fileEndpointFor = (channel) =>
   channel === 'host' ? hostFiles : channel === 'viewer' ? viewerFiles : null;
@@ -286,6 +303,93 @@ function loadOrCreateHostPin() {
   return fresh;
 }
 
+const getTotpFilePath = () => path.join(app.getPath('userData'), 'totp.bin');
+const getPinMetaPath = () => path.join(app.getPath('userData'), 'pin-meta.json');
+
+function savePinMeta() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(getPinMetaPath(), JSON.stringify({ pinTtl, pinExpiresAt }), { mode: 0o600 });
+  } catch { /* ignore */ }
+}
+
+function loadPinMeta() {
+  try {
+    const file = getPinMetaPath();
+    if (!fs.existsSync(file)) return;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (['never', '15m', '1h', '24h', 'after-session'].includes(parsed?.pinTtl)) pinTtl = parsed.pinTtl;
+    pinExpiresAt = Number.isFinite(Number(parsed?.pinExpiresAt)) ? Number(parsed.pinExpiresAt) : 0;
+  } catch { /* ignore */ }
+}
+
+function rotateHostPin(reason = 'manual') {
+  hostPin = generatePin();
+  pinExpiresAt = PIN_TTL_MS[pinTtl] ? Date.now() + PIN_TTL_MS[pinTtl] : 0;
+  saveHostPin(hostPin);
+  savePinMeta();
+  activityLog?.record({ event: 'pin-rotated', detail: `PIN rotated (${reason})` });
+  notifyRenderer('rd:host-state', getLocalNetworkInfo());
+}
+
+function ensureValidHostPin() {
+  if (PIN_TTL_MS[pinTtl] && pinExpiresAt > 0 && Date.now() >= pinExpiresAt) {
+    rotateHostPin('expired');
+  }
+}
+
+function saveTotpConfig() {
+  const file = getTotpFilePath();
+  if (!totpConfig.enabled || !totpConfig.secret) {
+    try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    return true;
+  }
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(file, safeStorage.encryptString(JSON.stringify(totpConfig)), { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadTotpConfig() {
+  try {
+    const file = getTotpFilePath();
+    if (!fs.existsSync(file) || !safeStorage.isEncryptionAvailable()) return;
+    const parsed = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
+    if (parsed?.enabled && typeof parsed.secret === 'string') {
+      totpConfig = {
+        enabled: true,
+        secret: parsed.secret,
+        backupHashes: Array.isArray(parsed.backupHashes) ? parsed.backupHashes : [],
+        lastUsedStep: Number.isFinite(Number(parsed.lastUsedStep)) ? Number(parsed.lastUsedStep) : -1,
+      };
+    }
+  } catch { /* leave disabled */ }
+}
+
+function checkTotpOrBackup(rawCode) {
+  if (!totpConfig.enabled) return { ok: true };
+  const code = String(rawCode || '').trim();
+  if (!code) return { ok: false, reason: 'Two-factor authentication code required.' };
+  const totp = verifyTotpCode(totpConfig.secret, code, { lastUsedStep: totpConfig.lastUsedStep });
+  if (totp.ok) {
+    totpConfig.lastUsedStep = totp.step;
+    saveTotpConfig();
+    return { ok: true };
+  }
+  const backup = consumeBackupCode(totpConfig.backupHashes, code);
+  if (backup.ok) {
+    totpConfig.backupHashes = backup.remaining;
+    saveTotpConfig();
+    activityLog?.record({ event: 'security-updated', detail: `Backup code used (${backup.remaining.length} left)` });
+    return { ok: true };
+  }
+  return { ok: false, reason: 'Invalid two-factor authentication code.' };
+}
+
 function getLocalNetworkInfo() {
   const nets = os.networkInterfaces();
   const addresses = [];
@@ -314,8 +418,12 @@ function getLocalNetworkInfo() {
     arch: process.arch,
     port: hostPort,
     pin: hostPin,
+    pinTtl,
+    pinExpiresAt,
+    totpEnabled: Boolean(totpConfig.enabled),
     allowRemoteControl,
     allowFileTransfer,
+    allowClipboard,
     requireApproval,
     receiveDir: getReceiveDir(),
     version: app.getVersion(),
@@ -497,6 +605,7 @@ async function startHostServer(port = DEFAULT_PORT) {
         if (!msg || ws.readyState !== WebSocket.OPEN || wss !== server) return;
         if (msg.type === 'auth') {
           if (authenticated || pendingRequestId) return;
+          ensureValidHostPin();
           const lockoutSec = pinLimiter.remainingLockoutSec(remoteAddr);
           if (lockoutSec > 0) {
             sendJson(ws, {
@@ -508,7 +617,16 @@ async function startHostServer(port = DEFAULT_PORT) {
           }
           if (!constantTimePinMatch(msg.pin, hostPin)) {
             pinLimiter.recordFailure(remoteAddr);
+            activityLog?.record({ event: 'auth-failed', detail: 'Invalid session PIN', peer: remoteAddr, transport: 'LAN' });
             sendJson(ws, { type: 'auth-fail', reason: 'Invalid session PIN' });
+            ws.close();
+            return;
+          }
+          const twoFa = checkTotpOrBackup(msg.totp);
+          if (!twoFa.ok) {
+            pinLimiter.recordFailure(remoteAddr);
+            activityLog?.record({ event: 'auth-2fa-failed', detail: twoFa.reason, peer: remoteAddr, transport: 'LAN' });
+            sendJson(ws, { type: 'auth-fail', reason: twoFa.reason });
             ws.close();
             return;
           }
@@ -609,9 +727,12 @@ async function startHostServer(port = DEFAULT_PORT) {
           return;
         }
 
+        if ((msg.type === 'clipboard' || msg.type === 'clipboard-image') && !allowClipboard) return;
         if (msg.type === 'answer' || msg.type === 'ice-candidate' || msg.type === 'clipboard' ||
-            msg.type === 'quality' || msg.type === 'display-request' ||
-            msg.type === 'annotation' || msg.type === 'annotation-clear') {
+            msg.type === 'clipboard-image' || msg.type === 'quality' || msg.type === 'display-request' ||
+            msg.type === 'annotation' || msg.type === 'annotation-clear' ||
+            msg.type === 'recording-request' || msg.type === 'recording-response' ||
+            msg.type === 'recording-stop' || msg.type === 'voice-state') {
           notifyRenderer('rd:host-signal', msg);
         } else if (msg.type === 'input' && allowRemoteControl && activeDisplayBounds) {
           inputController.handleEvent(msg.event, activeDisplayBounds);
@@ -639,6 +760,8 @@ async function startHostServer(port = DEFAULT_PORT) {
           activeViewerWs = null;
           activeViewerInfo = null;
           activeDisplayBounds = null;
+          activityLog?.record({ event: 'session-end', detail: 'LAN viewer disconnected', peer: remoteAddr, transport: 'LAN' });
+          if (pinTtl === 'after-session') rotateHostPin('after session');
           notifyRenderer('rd:host-viewer-left', { address: remoteAddr });
         }
       });
@@ -658,7 +781,7 @@ function disconnectViewerClient() {
   }
 }
 
-function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
+function connectToRemoteHost({ host, port, pin, totp, viewerName, attemptId }) {
   disconnectViewerClient();
 
   const targetHost = String(host || '').trim();
@@ -702,6 +825,7 @@ function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
       sendJson(ws, {
         type: 'auth',
         pin: String(pin || '').trim(),
+        ...(totp ? { totp: String(totp).trim() } : {}),
         viewerName: viewerName || os.hostname(),
         fileReceiveLimit: DISK_LIMIT,
       });
@@ -788,11 +912,16 @@ function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
 
       if (
         msg.type === 'clipboard' ||
+        msg.type === 'clipboard-image' ||
         msg.type === 'offer' ||
         msg.type === 'ice-candidate' ||
         msg.type === 'host-control-state' ||
         msg.type === 'displays' ||
         msg.type === 'display-response' ||
+        msg.type === 'recording-request' ||
+        msg.type === 'recording-response' ||
+        msg.type === 'recording-stop' ||
+        msg.type === 'voice-state' ||
         msg.type === 'disconnected'
       ) {
         notifyRenderer('rd:viewer-signal', { ...msg, attemptId });
@@ -880,21 +1009,87 @@ function registerIpcHandlers() {
     trusted.remove(url);
     return { info: getLocalNetworkInfo() };
   });
-  ipcMain.handle('rd:get-info', () => ({
-    ...getLocalNetworkInfo(),
-    viewer: activeViewerInfo,
-    pendingRequests: Array.from(pendingRequests.entries()).map(([requestId, entry]) => ({
-      requestId,
-      name: entry.name,
-      address: entry.remoteAddr,
-      expiresAt: entry.expiresAt,
-    })),
-  }));
+  ipcMain.handle('rd:get-info', () => {
+    ensureValidHostPin();
+    return {
+      ...getLocalNetworkInfo(),
+      viewer: activeViewerInfo,
+      pendingRequests: Array.from(pendingRequests.entries()).map(([requestId, entry]) => ({
+        requestId,
+        name: entry.name,
+        address: entry.remoteAddr,
+        expiresAt: entry.expiresAt,
+      })),
+    };
+  });
 
   ipcMain.handle('rd:regenerate-pin', () => {
-    hostPin = generatePin();
-    saveHostPin(hostPin);
+    rotateHostPin('manual');
     return getLocalNetworkInfo();
+  });
+
+  ipcMain.handle('rd:set-pin-ttl', (_e, ttl) => {
+    if (!['never', '15m', '1h', '24h', 'after-session'].includes(ttl)) return getLocalNetworkInfo();
+    pinTtl = ttl;
+    pinExpiresAt = PIN_TTL_MS[pinTtl] ? Date.now() + PIN_TTL_MS[pinTtl] : 0;
+    savePinMeta();
+    activityLog?.record({ event: 'security-updated', detail: `PIN expiry set to ${ttl}` });
+    return getLocalNetworkInfo();
+  });
+
+  ipcMain.handle('rd:set-clipboard', (_e, enabled) => {
+    allowClipboard = Boolean(enabled);
+    activityLog?.record({ event: 'permission-changed', detail: `Clipboard ${allowClipboard ? 'enabled' : 'disabled'}` });
+    return getLocalNetworkInfo();
+  });
+
+  ipcMain.handle('rd:get-security-settings', () => ({
+    pinTtl,
+    pinExpiresAt,
+    totpEnabled: Boolean(totpConfig.enabled),
+    backupRemaining: totpConfig.backupHashes.length,
+    encryptionAvailable: safeStorage.isEncryptionAvailable(),
+  }));
+
+  ipcMain.handle('rd:totp-begin-setup', () => {
+    if (!safeStorage.isEncryptionAvailable()) {
+      return { error: 'OS credential encryption is unavailable on this system.' };
+    }
+    pendingTotpSecret = generateTotpSecret();
+    return { secret: pendingTotpSecret, uri: otpauthUri(pendingTotpSecret, os.hostname()) };
+  });
+
+  ipcMain.handle('rd:totp-enable', (_e, code) => {
+    if (!pendingTotpSecret) return { ok: false, error: 'Start 2FA setup first.' };
+    const check = verifyTotpCode(pendingTotpSecret, code);
+    if (!check.ok) return { ok: false, error: 'Invalid 6-digit code. Check your authenticator app clock.' };
+    const backup = generateBackupCodes(8);
+    totpConfig = { enabled: true, secret: pendingTotpSecret, backupHashes: backup.hashes, lastUsedStep: check.step };
+    pendingTotpSecret = '';
+    if (!saveTotpConfig()) {
+      totpConfig = { enabled: false, secret: '', backupHashes: [], lastUsedStep: -1 };
+      return { ok: false, error: 'Failed to encrypt 2FA secret.' };
+    }
+    activityLog?.record({ event: 'security-updated', detail: 'Two-factor authentication enabled' });
+    return { ok: true, backupCodes: backup.plaintext, info: getLocalNetworkInfo() };
+  });
+
+  ipcMain.handle('rd:totp-disable', () => {
+    totpConfig = { enabled: false, secret: '', backupHashes: [], lastUsedStep: -1 };
+    pendingTotpSecret = '';
+    saveTotpConfig();
+    activityLog?.record({ event: 'security-updated', detail: 'Two-factor authentication disabled' });
+    return { ok: true, info: getLocalNetworkInfo() };
+  });
+
+  ipcMain.handle('rd:verify-totp', (_e, code) => checkTotpOrBackup(code));
+
+  ipcMain.handle('rd:get-activity-log', () => activityLog?.list() || []);
+  ipcMain.handle('rd:clear-activity-log', () => activityLog?.clear() || []);
+  ipcMain.handle('rd:log-activity', (_e, entry) => {
+    const clean = activityLog?.record(entry);
+    if (entry?.event === 'session-end' && pinTtl === 'after-session') rotateHostPin('after session');
+    return clean || null;
   });
 
   ipcMain.handle('rd:load-turn-config', () => readEncryptedTurnConfig());
@@ -1131,6 +1326,10 @@ function registerIpcHandlers() {
     return Boolean(endpoint && typeof id === 'string' && endpoint.cancel(id));
   });
 
+  ipcMain.handle('rd:file-clear-partials', () => {
+    return hostFiles.clearPartials() + viewerFiles.clearPartials();
+  });
+
   ipcMain.handle('rd:file-open-folder', async () => {
     const dir = getReceiveDir();
     await require('fs').promises.mkdir(dir, { recursive: true });
@@ -1273,8 +1472,13 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
-  // Keep the saved Session PIN locked across restarts until the user clicks Regenerate PIN.
+  activityLog = createActivityLog(path.join(app.getPath('userData'), 'activity-log.json'));
+  loadPinMeta();
+  loadTotpConfig();
+  // Keep the saved Session PIN locked across restarts unless an expiry policy is enabled.
   hostPin = loadOrCreateHostPin();
+  ensureValidHostPin();
+  setInterval(ensureValidHostPin, 15000).unref?.();
   registerIpcHandlers();
   createWindow();
   createSystemTray();

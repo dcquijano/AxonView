@@ -204,23 +204,30 @@ public class VeloxDevicePlugin extends Plugin {
         });
     }
 
+    private static boolean validResumeKey(String raw) {
+        return raw != null && raw.matches("^[A-Za-z0-9_-]{8,80}$");
+    }
+
     @PluginMethod
     public void downloadBegin(PluginCall call) {
         long size = Math.max(0L, Math.round(call.getDouble("size", 0.0)));
+        String resumeKey = call.getString("resumeKey", "");
         files.execute(() -> {
             try {
-                if (!hasStorageFor(size)) {
+                File dir = new File(getContext().getCacheDir(), "incoming");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir");
+                String token = validResumeKey(resumeKey) ? resumeKey : UUID.randomUUID().toString();
+                File part = new File(dir, token + ".part");
+                long offset = part.exists() && part.length() > 0 && part.length() < size ? part.length() : 0L;
+                if (!hasStorageFor(Math.max(0L, size - offset))) {
                     call.reject("Not enough free storage on this phone.");
                     return;
                 }
-                File dir = new File(getContext().getCacheDir(), "incoming");
-                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir");
-                String token = UUID.randomUUID().toString();
-                File part = new File(dir, token + ".part");
-                new FileOutputStream(part).close();
+                if (offset == 0L) new FileOutputStream(part).close();
                 incoming.put(token, part);
                 JSObject result = new JSObject();
                 result.put("token", token);
+                result.put("offset", offset);
                 call.resolve(result);
             } catch (IOException e) {
                 call.reject("This phone could not prepare storage for the incoming file.");
@@ -313,10 +320,28 @@ public class VeloxDevicePlugin extends Plugin {
     @PluginMethod
     public void downloadAbort(PluginCall call) {
         String token = call.getString("token", "");
+        boolean keepPartial = Boolean.TRUE.equals(call.getBoolean("keepPartial", false));
         files.execute(() -> {
             File part = incoming.remove(token);
-            if (part != null) part.delete();
+            if (part != null && !keepPartial) part.delete();
             call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void downloadClearPartials(PluginCall call) {
+        files.execute(() -> {
+            int removed = 0;
+            File dir = new File(getContext().getCacheDir(), "incoming");
+            File[] items = dir.listFiles();
+            if (items != null) {
+                for (File f : items) {
+                    if (f.getName().endsWith(".part") && !incoming.containsValue(f) && f.delete()) removed++;
+                }
+            }
+            JSObject result = new JSObject();
+            result.put("count", removed);
+            call.resolve(result);
         });
     }
 

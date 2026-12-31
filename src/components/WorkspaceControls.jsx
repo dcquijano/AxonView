@@ -9,6 +9,7 @@ import { APP_VERSION } from '../data/downloads';
 import { ThemePicker } from './Navbar';
 import { ToolModal } from './SessionTools';
 import LanPairing from './LanPairing';
+import { t } from '../lib/i18n';
 import '../workspace.css';
 
 export function IconButton({ label, children, ...props }) {
@@ -127,9 +128,20 @@ function CopyButton({ value, label }) {
 export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, sharing, onShowQr }) {
   const [visible, setVisible] = useState(false);
   const [showNetwork, setShowNetwork] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const lan = info?.serverRunning;
   const online = status === 'online';
   const deviceState = online ? 'Online' : status === 'connecting' ? 'Connecting' : 'Internet offline';
+  useEffect(() => {
+    if (!info?.pinExpiresAt) return undefined;
+    const id = setInterval(() => setNowTick(Date.now()), 15000);
+    return () => clearInterval(id);
+  }, [info?.pinExpiresAt]);
+  const expiryLabel = info?.pinTtl === 'after-session'
+    ? 'Rotates after session'
+    : info?.pinExpiresAt > nowTick
+    ? `Expires in ${Math.max(1, Math.ceil((info.pinExpiresAt - nowTick) / 60000))}m`
+    : '';
   useEffect(() => {
     if (!visible) return;
     const hide = () => setVisible(false);
@@ -163,7 +175,10 @@ export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, shari
           </div>
         </div>
         <div className="vd-key">
-          <div className="vd-caption"><KeyRound /> Session PIN</div>
+          <div className="vd-caption">
+            <KeyRound /> Session PIN
+            {info?.totpEnabled && <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">2FA</span>}
+          </div>
           <div className="vd-value">
             <strong className={visible ? '' : 'vd-secret'}>{visible ? info?.pin : '••••••'}</strong>
             <IconButton label={visible ? 'Hide session PIN' : 'Show session PIN'} aria-pressed={visible}
@@ -173,6 +188,7 @@ export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, shari
               <RefreshCw />
             </IconButton>
           </div>
+          {expiryLabel && <div className="text-[11px] text-slate-500 mt-0.5">{expiryLabel}</div>}
         </div>
         <div className="vd-key vd-network">
           <div className="vd-caption"><Wifi /> LAN address</div>
@@ -203,16 +219,17 @@ export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, shari
 
 // Collapsible navigation rail for the desktop and tablet apps. Phones keep the
 // compact header toolbar instead.
-export function WorkspaceSidebar({ collapsed, onToggle, host, transfers = 0, unread = 0, setupAvailable, onNavigate, openTool, onSettings }) {
+export function WorkspaceSidebar({ collapsed, onToggle, host, transfers = 0, unread = 0, setupAvailable, onNavigate, openTool, onSettings, onSecurity, lang = 'en' }) {
   const items = [
-    ['remote', Cable, 'Remote PC', () => onNavigate('remote')],
-    host && ['share', ScreenShare, 'Screen sharing', () => onNavigate('share')],
-    ['devices', Star, 'Saved computers', () => onNavigate('devices')],
-    ['files', FolderUp, 'File transfer', () => openTool('files'), transfers],
-    ['chat', MessageSquare, 'Chat', () => openTool('chat'), unread],
-    ['history', History, 'History', () => openTool('history')],
-    ['settings', SlidersHorizontal, 'Session settings', onSettings],
-    setupAvailable && ['setup', BookOpen, 'Setup guide', () => openTool('setup')],
+    ['remote', Cable, t(lang, 'remotePc'), () => onNavigate('remote')],
+    host && ['share', ScreenShare, t(lang, 'screenSharing'), () => onNavigate('share')],
+    ['devices', Star, t(lang, 'savedComputers'), () => onNavigate('devices')],
+    ['files', FolderUp, t(lang, 'fileTransfer'), () => openTool('files'), transfers],
+    ['chat', MessageSquare, t(lang, 'chat'), () => openTool('chat'), unread],
+    ['history', History, t(lang, 'history'), () => openTool('history')],
+    host && onSecurity && ['security', ShieldCheck, t(lang, 'security'), onSecurity],
+    ['settings', SlidersHorizontal, t(lang, 'settings'), onSettings],
+    setupAvailable && ['setup', BookOpen, t(lang, 'setupGuide'), () => openTool('setup')],
   ].filter(Boolean);
   return (
     <nav className="vd-sidebar" data-collapsed={collapsed ? 'true' : 'false'} aria-label="Workspace">

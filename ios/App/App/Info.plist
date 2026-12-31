@@ -52,6 +52,8 @@
 	<string>AxonView needs local network access to connect to your Windows or macOS computer on the same Wi-Fi.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>AxonView uses the camera only to scan a computer's pairing QR code.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AxonView uses the microphone only when you turn on voice chat during a remote session.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

@@ -15,25 +15,31 @@ export async function checkPhoneStorage(plugin, size) {
   }
 }
 
+export function clearPhonePartials(plugin) {
+  return plugin?.downloadClearPartials?.().catch(() => ({ count: 0 })) || Promise.resolve({ count: 0 });
+}
+
 export function createNativeFileSink(plugin) {
-  return async ({ id, name, size }) => {
-    const { token } = await plugin.downloadBegin({ id, name, size });
-    if (!token) throw new Error('This phone could not prepare storage for the file.');
+  return async ({ id, name, size, resumeKey }) => {
+    const began = await plugin.downloadBegin({ id, name, size, resumeKey: resumeKey || '' });
+    if (!began?.token) throw new Error('This phone could not prepare storage for the file.');
+    const { token } = began;
     let closed = false;
     return {
+      offset: Number.isSafeInteger(began.offset) && began.offset > 0 && began.offset < size ? began.offset : 0,
       write: (data) => plugin.downloadAppend({ token, data }),
       async close() {
         closed = true;
-        const result = await plugin.downloadFinish({ token, name });
+        const result = await plugin.downloadFinish({ token, name, resumeKey: resumeKey || '' });
         return {
           uri: result?.uri || null,
           note: result?.location ? `Saved to ${result.location}` : 'Saved on this phone',
         };
       },
-      abort() {
+      abort(keepPartial = false) {
         if (closed) return;
         closed = true;
-        plugin.downloadAbort({ token }).catch(() => {});
+        plugin.downloadAbort({ token, keepPartial: Boolean(keepPartial) }).catch(() => {});
       },
     };
   };

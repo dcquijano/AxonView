@@ -199,6 +199,7 @@ export default function FileTransferPanel({
   onDecline,
   onResume,
   onCancel,
+  onClearPartials,
   onReveal,
   onOpenFolder,
   onOpenDownloads,
@@ -229,7 +230,7 @@ export default function FileTransferPanel({
     ? 'Receive up to 4 GiB per file in Downloads\\AxonView Received.'
     : 'Incoming files up to 512 MiB open as downloads.';
   const hasFinished = transfers.some(
-    (t) => !['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status)
+    (t) => !t.canResume && !['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status)
   );
 
   const sendSelection = (files) => {
@@ -349,6 +350,17 @@ export default function FileTransferPanel({
         <p role="alert" className="text-xs text-rose-600 break-all">{selectionError}</p>
       )}
 
+      {onClearPartials && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={onClearPartials}
+            className="text-[11px] font-medium text-slate-500 hover:text-rose-600 cursor-pointer"
+          >
+            Discard saved partial files
+          </button>
+        </div>
+      )}
       {transfers.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">

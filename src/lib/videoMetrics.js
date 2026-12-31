@@ -30,10 +30,18 @@ export function videoStats(report, direction, previous) {
   const localType = report.get(pair?.localCandidateId)?.candidateType;
   const remoteType = report.get(pair?.remoteCandidateId)?.candidateType;
   const relayed = localType === 'relay' || remoteType === 'relay';
+  const audioStreams = entries.filter((entry) =>
+    entry.type === direction + '-rtp' && (entry.kind || entry.mediaType) === 'audio'
+  );
+  const audioBytes = audioStreams.reduce((sum, entry) => {
+    const value = outbound ? entry.bytesSent : entry.bytesReceived;
+    return sum + (Number.isFinite(value) && value >= 0 ? value : 0);
+  }, 0);
   return {
     id: stream.id,
     timestamp: stream.timestamp,
     bytes,
+    audioBytes,
     frames,
     width: stream.frameWidth,
     height: stream.frameHeight,
@@ -90,6 +98,19 @@ export function chooseResolutionTier(currentHeight, stats = {}, ceilingHeight = 
     (!hasCapacity || (allowed[idx + 1] === 720 ? availableBitrate >= 1100000 : availableBitrate >= 2400000));
   if (canGrow && idx < allowed.length - 1) return allowed[idx + 1];
   return current;
+}
+
+// Seed the starting adaptive tier from the device's reported network class so
+// slow mobile links don't stall on 1080p for the first few seconds.
+export function initialTierForNetwork(nav = globalThis.navigator) {
+  const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
+  if (!conn) return 1080;
+  if (conn.saveData || ['slow-2g', '2g', '3g'].includes(conn.effectiveType)) return 480;
+  if (Number.isFinite(conn.downlink) && conn.downlink > 0) {
+    if (conn.downlink < 1.2) return 480;
+    if (conn.downlink < 3) return 720;
+  }
+  return 1080;
 }
 
 export function scaleForHeight(sourceHeight, targetHeight) {
@@ -167,6 +188,11 @@ export function applyQualityMode(encoding, mode, {
     changed = true;
   } else if (low && (!encoding.maxBitrate || encoding.maxBitrate > LOW_LATENCY.maxBitrate)) {
     encoding.maxBitrate = LOW_LATENCY.maxBitrate;
+    changed = true;
+  } else if (!low && encoding.maxBitrate && encoding.maxBitrate <= LOW_LATENCY.maxBitrate) {
+    // Leaving Data Saver should immediately lift the 700 kbps ceiling instead
+    // of taking ~60s to climb back at +250 kbps per stats sample.
+    encoding.maxBitrate = Math.min(preset.maxBitrate, 2000000);
     changed = true;
   }
   return changed;

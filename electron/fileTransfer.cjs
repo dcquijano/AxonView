@@ -111,16 +111,59 @@ class FileTransferEndpoint {
    * @param {boolean} [opts.requireApproval]
    * @param {(dir: string, size: number) => Promise<{ok: boolean, reason?: string}>} [opts.checkStorage]
    */
-  constructor({ send, emit, getSaveDir, isReceiveAllowed, requireApproval = true, checkStorage = defaultCheckStorage }) {
+  constructor({ send, emit, getSaveDir, isReceiveAllowed, requireApproval = true, checkStorage = defaultCheckStorage, indexPath = null }) {
     this.sendRaw = send;
     this.emit = emit;
     this.getSaveDir = getSaveDir;
     this.isReceiveAllowed = isReceiveAllowed;
     this.requireApproval = requireApproval;
     this.checkStorage = checkStorage;
+    this.indexPath = indexPath;
     this.transfers = new Map();
     this.partials = new Map();
     this.resumableSends = new Map();
+    this._loadPartials();
+  }
+
+  _loadPartials() {
+    if (!this.indexPath) return;
+    try {
+      if (!fs.existsSync(this.indexPath)) return;
+      const entries = JSON.parse(fs.readFileSync(this.indexPath, 'utf8'));
+      const now = Date.now();
+      for (const [key, entry] of Object.entries(entries || {})) {
+        if (!isValidResumeKey(key) || !entry?.partPath) continue;
+        if (now - Number(entry.savedAt) > PARTIAL_TTL_MS || !fs.existsSync(entry.partPath)) {
+          fs.promises.unlink(entry.partPath).catch(() => {});
+          continue;
+        }
+        this.partials.set(key, entry);
+      }
+      this._persistPartials();
+    } catch {
+      // Ignore corrupt index file.
+    }
+  }
+
+  _persistPartials() {
+    if (!this.indexPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.indexPath), { recursive: true });
+      const obj = Object.fromEntries(this.partials.entries());
+      fs.writeFileSync(this.indexPath, JSON.stringify(obj), { mode: 0o600 });
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+
+  clearPartials() {
+    const count = this.partials.size;
+    for (const entry of this.partials.values()) {
+      if (entry?.partPath) fs.promises.unlink(entry.partPath).catch(() => {});
+    }
+    this.partials.clear();
+    this._persistPartials();
+    return count;
   }
 
   _send(msg) {
@@ -199,6 +242,7 @@ class FileTransferEndpoint {
       this.partials.delete(oldestKey);
       if (oldest?.partPath) fs.promises.unlink(oldest.partPath).catch(() => {});
     }
+    this._persistPartials();
     return true;
   }
 
@@ -225,6 +269,7 @@ class FileTransferEndpoint {
     const partialPath = t.direction === 'receive' && status !== 'done' && !retain ? t.savedPath : null;
     if (t.direction === 'receive' && (status === 'done' || status === 'cancelled') && t.resumeKey) {
       this.partials.delete(t.resumeKey);
+      this._persistPartials();
     }
     (async () => {
       if (handle) {

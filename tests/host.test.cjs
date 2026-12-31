@@ -131,8 +131,10 @@ async function mountHost(t, mode) {
     './SessionFeatures': {
       AnnotationLayer: noop, ANNOTATION_COLORS: ['#ff3b5c'], ConnectionTestPanel: noop, DeviceCards: noop,
       DisplayPicker: noop, DisplayRequestDialog: noop, FloatingToolbar: noop, GamePad: noop, PairingQr: noop,
-      QrScanner: noop, QualityBadge: noop, SessionSettings: noop, ShortcutBar: noop,
+      QrScanner: noop, QualityBadge: noop, RecordingConsentDialog: noop, SessionSettings: noop, ShortcutBar: noop,
     },
+    './SecurityModal': noop,
+    '../lib/i18n': require('../src/lib/i18n.js'),
     '../lib/pinchZoom': require('../src/lib/pinchZoom.js'),
     '../lib/touchpad': require('../src/lib/touchpad.js'),
     '../lib/viewerPrefs': require('../src/lib/viewerPrefs.js'),

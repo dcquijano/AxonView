@@ -16,6 +16,7 @@ const imports = {
   './Navbar': { ThemePicker: () => null },
   './SessionTools': { ToolModal: () => null },
   './LanPairing': () => null,
+  '../lib/i18n': require('../src/lib/i18n.js'),
   '../workspace.css': {},
 };
 runInNewContext(transformSync(source, { loader: 'jsx', format: 'cjs' }).code, {

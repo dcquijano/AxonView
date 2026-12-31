@@ -214,7 +214,7 @@ export class WebFileTransfer {
     }
     t.chunks = [];
     t.file = null;
-    if (status !== 'done') t.sink?.abort?.();
+    if (status !== 'done') t.sink?.abort?.(Boolean(keepPartial && t.resumeKey && t.transferred > 0 && t.transferred < t.size));
     this._publish(t, true);
     this.transfers.delete(t.id);
     t.resolveDone();
@@ -387,11 +387,17 @@ export class WebFileTransfer {
       t.announced = 0;
       t.queue = Promise.resolve();
       try {
-        const sink = await this.createSink({ id: t.id, name: t.name, size: t.size });
+        const sink = await this.createSink({ id: t.id, name: t.name, size: t.size, resumeKey: t.resumeKey });
         t.sink = sink;
         if (t.finished) {
-          sink?.abort?.();
+          sink?.abort?.(false);
           return false;
+        }
+        if (Number.isSafeInteger(sink?.offset) && sink.offset > 0 && sink.offset < t.size) {
+          offset = sink.offset;
+          t.transferred = offset;
+          t.announced = offset;
+          t.nextIndex = 0;
         }
       } catch (err) {
         if (t.finished) return false;
@@ -440,11 +446,13 @@ export class WebFileTransfer {
       return;
     }
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
-    if (isValidResumeKey(msg.resumeKey) && !this.createSink) {
+    if (isValidResumeKey(msg.resumeKey)) {
       t.resumeKey = msg.resumeKey;
-      const saved = this.partials.get(t.resumeKey);
-      if (saved && saved.size === size && saved.name === t.name && saved.bytes > 0 && saved.bytes < size) {
-        t.resumeOffset = saved.bytes;
+      if (!this.createSink) {
+        const saved = this.partials.get(t.resumeKey);
+        if (saved && saved.size === size && saved.name === t.name && saved.bytes > 0 && saved.bytes < size) {
+          t.resumeOffset = saved.bytes;
+        }
       }
     }
     if (this.requireApproval) {
@@ -511,6 +519,12 @@ export class WebFileTransfer {
       this._send({ type: 'file-done', id: t.id, ok: false, error: message });
       this._finish(t, 'error', message);
     });
+  }
+
+  clearPartials() {
+    const count = this.partials.size;
+    this.partials.clear();
+    return count;
   }
 
   _onChunk(t, msg) {

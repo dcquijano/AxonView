@@ -30,8 +30,9 @@ public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "downloadBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadAppend", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadFinish", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "downloadAbort", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "openDownload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name = "downloadAbort", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name = "downloadClearPartials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name = "openDownload", returnType: CAPPluginReturnPromise),
     ]
 
     private let queue = DispatchQueue(label: "app.axonview.files")
@@ -110,22 +111,32 @@ public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func validResumeKey(_ raw: String) -> Bool {
+        return raw.range(of: "^[A-Za-z0-9_-]{8,80}$", options: .regularExpression) != nil
+    }
+
     @objc func downloadBegin(_ call: CAPPluginCall) {
         let size = Int64(max(0, call.getDouble("size") ?? 0))
+        let resumeKey = call.getString("resumeKey") ?? ""
         queue.async {
+            let token = self.validResumeKey(resumeKey) ? resumeKey : UUID().uuidString
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("axon-incoming", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(token + ".part")
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let existing = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let offset = existing > 0 && existing < size ? existing : 0
             if let available = self.availableStorageBytes(),
-               available < size + Self.storageHeadroomBytes {
+               available < max(0, size - offset) + Self.storageHeadroomBytes {
                 call.reject("Not enough free storage on this phone.")
                 return
             }
-            let token = UUID().uuidString
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(token + ".part")
-            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            if offset == 0 && !FileManager.default.createFile(atPath: url.path, contents: nil) {
                 call.reject("This phone could not prepare storage for the incoming file.")
                 return
             }
             self.incoming[token] = url
-            call.resolve(["token": token])
+            call.resolve(["token": token, "offset": offset])
         }
     }
 
@@ -174,11 +185,24 @@ public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func downloadAbort(_ call: CAPPluginCall) {
         let token = call.getString("token") ?? ""
+        let keepPartial = call.getBool("keepPartial") ?? false
         queue.async {
-            if let part = self.incoming.removeValue(forKey: token) {
+            if let part = self.incoming.removeValue(forKey: token), !keepPartial {
                 try? FileManager.default.removeItem(at: part)
             }
             call.resolve()
+        }
+    }
+
+    @objc func downloadClearPartials(_ call: CAPPluginCall) {
+        queue.async {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("axon-incoming", isDirectory: true)
+            let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            var removed = 0
+            for url in items where url.pathExtension == "part" && !self.incoming.values.contains(url) {
+                if (try? FileManager.default.removeItem(at: url)) != nil { removed += 1 }
+            }
+            call.resolve(["count": removed])
         }
     }
 

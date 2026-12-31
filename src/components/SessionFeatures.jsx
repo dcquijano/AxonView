@@ -16,6 +16,7 @@ import {
   CURSOR_SIZES, GAME_ACTIONS, GAME_PADS, MAX_SHORTCUTS, PRESET_IDS, SHORTCUTS, moveShortcut, signalLevel, toggleShortcut,
 } from '../lib/sessionSettings';
 import { VIDEO_PRESETS } from '../lib/videoMetrics';
+import { LANGUAGES } from '../lib/i18n';
 
 /* ---------------------------------------------------------------- Toolbar */
 
@@ -306,13 +307,12 @@ export function DeviceCards({ favorites, mode, onPick, onRemove, onUpdate, onTog
 const QUALITY_LABEL = ['Measuring', 'Poor', 'Fair', 'Good', 'Excellent'];
 
 // Small always-visible signal indicator over the remote screen.
-export function QualityBadge({ stats, dock = 'top', lowLatency }) {
+export function QualityBadge({ stats, dock = 'top', lowLatency, onClick, expanded = false }) {
   const level = signalLevel(stats);
   const label = QUALITY_LABEL[level];
   const rtt = Number.isFinite(stats?.rttMs) ? `${stats.rttMs} ms` : null;
-  return (
-    <div className="vd-quality" data-level={level} data-dock={dock} role="status"
-      aria-label={`Connection ${label}${rtt ? `, ${rtt} round trip` : ''}`}>
+  const content = (
+    <>
       <span className="vd-bars" aria-hidden="true">
         {[1, 2, 3, 4].map(i => <i key={i} data-on={i <= level ? 'true' : 'false'} />)}
       </span>
@@ -320,6 +320,21 @@ export function QualityBadge({ stats, dock = 'top', lowLatency }) {
       {rtt && <small>{rtt}</small>}
       {Number.isFinite(stats?.fps) && <small>{Math.round(stats.fps)} fps</small>}
       {lowLatency && <Zap aria-label="Low latency on" />}
+    </>
+  );
+  if (onClick) {
+    return (
+      <button type="button" className="vd-quality" data-level={level} data-dock={dock}
+        aria-expanded={expanded} onClick={onClick}
+        aria-label={`Connection ${label}${rtt ? `, ${rtt} round trip` : ''}. Show performance details`}>
+        {content}
+      </button>
+    );
+  }
+  return (
+    <div className="vd-quality" data-level={level} data-dock={dock} role="status"
+      aria-label={`Connection ${label}${rtt ? `, ${rtt} round trip` : ''}`}>
+      {content}
     </div>
   );
 }
@@ -359,18 +374,26 @@ function HoldKey({ k, label, onKey, className }) {
 }
 
 // Gaming layout: a hold-to-move direction pad and action keys over the screen.
-export function GamePad({ pad = 'wasd', onKey }) {
+export function GamePad({
+  pad = 'wasd',
+  onKey,
+  scale = 1,
+  padOffsetX = 0,
+  padOffsetY = 0,
+  actionsOffsetX = 0,
+  actionsOffsetY = 0,
+}) {
   const keys = GAME_PADS[pad] || GAME_PADS.wasd;
   const [up, left, down, right] = keys.labels;
   return (
     <div className="vd-gamepad" aria-label="On-screen game controls">
-      <div className="vd-dpad">
+      <div className="vd-dpad" style={{ transform: `translate(${padOffsetX}px, ${padOffsetY}px) scale(${scale})`, transformOrigin: 'bottom left' }}>
         <HoldKey k={keys.up} label={up} onKey={onKey} className="vd-pad-up" />
         <HoldKey k={keys.left} label={left} onKey={onKey} className="vd-pad-left" />
         <HoldKey k={keys.down} label={down} onKey={onKey} className="vd-pad-down" />
         <HoldKey k={keys.right} label={right} onKey={onKey} className="vd-pad-right" />
       </div>
-      <div className="vd-actions">
+      <div className="vd-actions" style={{ transform: `translate(${actionsOffsetX}px, ${actionsOffsetY}px) scale(${scale})`, transformOrigin: 'bottom right' }}>
         {GAME_ACTIONS.map(action => (
           <HoldKey key={'ga-' + action.id} k={action.key} label={action.label} onKey={onKey} className={'vd-act-' + action.id} />
         ))}
@@ -489,11 +512,54 @@ export function SessionSettings({ open, onClose, settings, onChange, hapticsSupp
         </section>
 
         <section>
-          <h4><Gamepad2 /> Game pad keys</h4>
+          <h4><Gamepad2 /> Game pad keys &amp; position</h4>
           <div className="vd-segment" role="radiogroup" aria-label="Game pad keys">
             {[['wasd', 'W A S D'], ['arrows', 'Arrow keys']].map(([id, label]) => (
               <button key={'pad-' + id} type="button" role="radio" aria-checked={settings.gamePad === id}
                 aria-pressed={settings.gamePad === id} onClick={() => set({ gamePad: id })}>{label}</button>
+            ))}
+          </div>
+          <label className="vd-slider">
+            <span>Button size <output>{Math.round((settings.padScale || 1) * 100)}%</output></span>
+            <input type="range" min="0.75" max="1.4" step="0.05" value={settings.padScale || 1}
+              onChange={e => set({ padScale: Number(e.target.value) })} />
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="vd-slider">
+              <span>D-pad X <output>{settings.padOffsetX || 0}px</output></span>
+              <input type="range" min="-120" max="120" step="10" value={settings.padOffsetX || 0}
+                onChange={e => set({ padOffsetX: Number(e.target.value) })} />
+            </label>
+            <label className="vd-slider">
+              <span>D-pad Y <output>{settings.padOffsetY || 0}px</output></span>
+              <input type="range" min="-120" max="120" step="10" value={settings.padOffsetY || 0}
+                onChange={e => set({ padOffsetY: Number(e.target.value) })} />
+            </label>
+            <label className="vd-slider">
+              <span>Buttons X <output>{settings.actionsOffsetX || 0}px</output></span>
+              <input type="range" min="-120" max="120" step="10" value={settings.actionsOffsetX || 0}
+                onChange={e => set({ actionsOffsetX: Number(e.target.value) })} />
+            </label>
+            <label className="vd-slider">
+              <span>Buttons Y <output>{settings.actionsOffsetY || 0}px</output></span>
+              <input type="range" min="-120" max="120" step="10" value={settings.actionsOffsetY || 0}
+                onChange={e => set({ actionsOffsetY: Number(e.target.value) })} />
+            </label>
+          </div>
+          <button type="button" className="vd-link text-xs"
+            onClick={() => set({ padScale: 1, padOffsetX: 0, padOffsetY: 0, actionsOffsetX: 0, actionsOffsetY: 0 })}>
+            Reset game pad position
+          </button>
+        </section>
+
+        <section>
+          <h4>Language / Wika</h4>
+          <div className="vd-segment" role="radiogroup" aria-label="Language">
+            {Object.entries(LANGUAGES).map(([code, label]) => (
+              <button key={'lang-' + code} type="button" role="radio"
+                aria-checked={(settings.lang || 'en') === code}
+                aria-pressed={(settings.lang || 'en') === code}
+                onClick={() => set({ lang: code })}>{label}</button>
             ))}
           </div>
         </section>
@@ -731,6 +797,30 @@ export function ConnectionTestPanel({ open, onClose, iceServers, turnConfigured,
 }
 
 /* --------------------------------------------------------- Host dialogs */
+
+export function RecordingConsentDialog({ request, onRespond }) {
+  if (!request) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+      role="dialog" aria-modal="true" aria-labelledby="rec-req-title">
+      <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4">
+        <div className="space-y-1.5">
+          <h3 id="rec-req-title" className="text-base font-bold text-slate-900">Allow session recording?</h3>
+          <p className="text-sm text-slate-600">
+            <strong>{request.from || 'The other participant'}</strong> wants to record this session.
+            Recording starts only if both of you agree. A red REC indicator will stay visible until it stops.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <button type="button" onClick={() => onRespond(false)}
+            className="py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-sm cursor-pointer">Decline</button>
+          <button type="button" onClick={() => onRespond(true)}
+            className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm cursor-pointer">Allow</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function DisplayRequestDialog({ request, onRespond }) {
   const [seconds, setSeconds] = useState(0);

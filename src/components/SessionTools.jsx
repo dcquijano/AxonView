@@ -167,14 +167,38 @@ export function SessionHistory({ hostName, viewerName }) {
 }
 
 // Each direction needs an explicit gesture. Never poll the system clipboard.
-export function ClipboardTools({ name, send, offer, clear }) {
+// Supports text (up to 8,192 chars) and PNG screenshots/images (up to 600 KiB).
+const MAX_CLIPBOARD_IMAGE_BYTES = 600 * 1024;
+
+export function ClipboardTools({ name, send, sendImage, offer, imageOffer, clear, clearImage, disabled = false }) {
   const [message, setMessage] = useState('');
   async function sendClipboard() {
+    if (disabled) return setMessage('Clipboard sharing is turned off by the host.');
     try {
       const text = await navigator.clipboard.readText();
       if (!text || text.length > 8192) return setMessage('Copy between 1 and 8,192 characters first.');
       setMessage(send(text) ? 'Text sent. The recipient can choose to copy it.' : 'Session changed. Text was not sent.');
     } catch { setMessage('Clipboard unavailable. Check clipboard permissions.'); }
+  }
+  async function sendClipboardImage() {
+    if (disabled || !sendImage) return setMessage('Clipboard image sharing is unavailable.');
+    try {
+      if (!navigator.clipboard?.read) return setMessage('This browser does not support reading images from clipboard.');
+      const items = await navigator.clipboard.read();
+      const imgItem = items.find((item) => item.types.includes('image/png'));
+      if (!imgItem) return setMessage('Copy a PNG screenshot/image to your clipboard first.');
+      const blob = await imgItem.getType('image/png');
+      if (blob.size > MAX_CLIPBOARD_IMAGE_BYTES) {
+        return setMessage('Screenshot exceeds 600 KiB. Send larger images via File Transfer.');
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (!dataUrl.startsWith('data:image/png;base64,')) return setMessage('Unsupported image format.');
+        setMessage(sendImage(dataUrl) ? 'Image sent. The recipient can copy or save it.' : 'Session changed. Image was not sent.');
+      };
+      reader.readAsDataURL(blob);
+    } catch { setMessage('Clipboard image unavailable. Check clipboard permissions.'); }
   }
   async function receive() {
     try {
@@ -183,17 +207,54 @@ export function ClipboardTools({ name, send, offer, clear }) {
       clear();
     } catch { setMessage('Could not copy. Check clipboard permissions.'); }
   }
+  async function receiveImage() {
+    try {
+      const blob = await (await fetch(imageOffer.dataUrl)).blob();
+      if (navigator.clipboard?.write && typeof ClipboardItem === 'function') {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        setMessage('Screenshot copied to clipboard.');
+        clearImage?.();
+      } else {
+        setMessage('Use Save PNG below on this browser.');
+      }
+    } catch { setMessage('Could not copy image. Use Save PNG instead.'); }
+  }
+  function saveImage() {
+    const a = document.createElement('a');
+    a.href = imageOffer.dataUrl;
+    a.download = `axonview-clipboard-${Date.now()}.png`;
+    a.click();
+    clearImage?.();
+  }
   return (
     <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 space-y-2">
       <div className="flex flex-wrap items-center gap-2 justify-between">
         <span className="break-all"><Clipboard className="inline w-4 h-4 mr-1 text-indigo-600" /> Clipboard · {name}</span>
-        <button type="button" className="text-indigo-700 font-semibold" onClick={sendClipboard}>Send clipboard text</button>
+        {disabled ? (
+          <span className="text-slate-500">Disabled by host</span>
+        ) : (
+          <div className="flex items-center gap-3">
+            <button type="button" className="text-indigo-700 font-semibold cursor-pointer" onClick={sendClipboard}>Send text</button>
+            {sendImage && (
+              <button type="button" className="text-indigo-700 font-semibold cursor-pointer" onClick={sendClipboardImage}>Send image</button>
+            )}
+          </div>
+        )}
       </div>
       {offer && <div className="space-y-2">
         <p>Incoming text from {name}</p>
         <pre className="whitespace-pre-wrap break-all max-h-20 overflow-auto bg-slate-100 p-2 rounded">{offer.text}</pre>
-        <button type="button" className="text-indigo-700 font-semibold mr-4" onClick={receive}>Copy to this device</button>
-        <button type="button" onClick={clear}>Dismiss</button>
+        <button type="button" className="text-indigo-700 font-semibold mr-4 cursor-pointer" onClick={receive}>Copy to this device</button>
+        <button type="button" onClick={clear} className="cursor-pointer">Dismiss</button>
+      </div>}
+      {imageOffer && <div className="space-y-2">
+        <p>Incoming image from {name}</p>
+        <img src={imageOffer.dataUrl} alt="Incoming clipboard screenshot" className="max-h-32 rounded border border-slate-200" />
+        <div className="flex items-center gap-4">
+          <button type="button" className="text-indigo-700 font-semibold cursor-pointer" onClick={receiveImage}>Copy image</button>
+          <button type="button" className="text-indigo-700 font-semibold cursor-pointer" onClick={saveImage}>Save PNG</button>
+          <button type="button" onClick={clearImage} className="cursor-pointer">Dismiss</button>
+        </div>
       </div>}
       {message && <p role="status">{message}</p>}
     </div>

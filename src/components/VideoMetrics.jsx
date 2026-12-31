@@ -5,6 +5,7 @@ import {
   chooseResolutionTier,
   connectionQuality,
   createBandwidthMonitor,
+  initialTierForNetwork,
   nextVideoBitrate,
   normalizePreset,
   VIDEO_PRESETS,
@@ -53,9 +54,9 @@ function useVideoStats(getPeer, active, direction, onSample) {
 }
 
 export function useAdaptiveVideo(getHostPeer, active, getQuality = () => ({ mode: 'auto', prefer60Fps: false, allow60Fps: false })) {
-  const adaptiveRef = useRef({ height: 1080, cleanStreak: 0 });
+  const adaptiveRef = useRef({ height: initialTierForNetwork(), cleanStreak: 0, lastDropAt: 0, requiredClean: 3 });
   useEffect(() => {
-    if (!active) adaptiveRef.current = { height: 1080, cleanStreak: 0 };
+    if (!active) adaptiveRef.current = { height: initialTierForNetwork(), cleanStreak: 0, lastDropAt: 0, requiredClean: 3 };
   }, [active]);
 
   useVideoStats(getHostPeer, active, 'outbound', async (stats, pc) => {
@@ -72,16 +73,25 @@ export function useAdaptiveVideo(getHostPeer, active, getQuality = () => ({ mode
 
     let targetHeight = preset.targetHeight;
     if (preset.adaptive) {
-      const nextTier = chooseResolutionTier(adaptiveRef.current.height, stats, preset.targetHeight);
-      if (nextTier < adaptiveRef.current.height) {
-        adaptiveRef.current = { height: nextTier, cleanStreak: 0 };
-      } else if (nextTier > adaptiveRef.current.height) {
-        adaptiveRef.current.cleanStreak += 1;
-        if (adaptiveRef.current.cleanStreak >= 3) {
-          adaptiveRef.current = { height: nextTier, cleanStreak: 0 };
+      const state = adaptiveRef.current;
+      const nextTier = chooseResolutionTier(state.height, stats, preset.targetHeight);
+      if (nextTier < state.height) {
+        const now = Date.now();
+        // Back off step-up attempts if a borderline link drops again quickly.
+        const flapping = state.lastDropAt && now - state.lastDropAt < 30000;
+        adaptiveRef.current = {
+          height: nextTier,
+          cleanStreak: 0,
+          lastDropAt: now,
+          requiredClean: flapping ? Math.min(12, state.requiredClean * 2) : 3,
+        };
+      } else if (nextTier > state.height) {
+        state.cleanStreak += 1;
+        if (state.cleanStreak >= state.requiredClean) {
+          adaptiveRef.current = { ...state, height: nextTier, cleanStreak: 0 };
         }
       } else {
-        adaptiveRef.current.cleanStreak = 0;
+        state.cleanStreak = 0;
       }
       targetHeight = adaptiveRef.current.height;
     }
@@ -177,12 +187,14 @@ function Sparkline({ label, unit, values, color, maxHint }) {
   );
 }
 
-export function VideoMetrics({ getPeer, onSample, presetLabel }) {
+export function VideoMetrics({ getPeer, onSample, presetLabel, extraBytes = 0, expanded: controlledExpanded, onToggleExpanded }) {
   const [stats, setStats] = useState();
   const [history, setHistory] = useState([]);
   const [bandwidth, setBandwidth] = useState({ totalBytes: 0, elapsedSec: 0, mbPerHour: 0 });
   const monitorRef = useRef(null);
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const expanded = controlledExpanded !== undefined ? controlledExpanded : internalExpanded;
+  const toggleExpanded = () => (onToggleExpanded ? onToggleExpanded() : setInternalExpanded((v) => !v));
   const readings = useRef(null);
   useEffect(() => {
     if (expanded) readings.current?.scrollIntoView({ block: 'nearest' });
@@ -195,6 +207,7 @@ export function VideoMetrics({ getPeer, onSample, presetLabel }) {
     setStats(sample);
     onSample?.(sample);
     if (!sample) return;
+    if (sample.audioBytes > 0) monitorRef.current.record(`audio:${sample.id}`, sample.audioBytes);
     setBandwidth(monitorRef.current.record(sample.id, sample.bytes));
     setHistory((prev) => [
       ...prev.slice(-(HISTORY_LIMIT - 1)),
@@ -205,6 +218,8 @@ export function VideoMetrics({ getPeer, onSample, presetLabel }) {
       },
     ]);
   });
+  const totalWithFiles = bandwidth.totalBytes + (Number.isFinite(extraBytes) && extraBytes > 0 ? extraBytes : 0);
+  const totalMbPerHour = bandwidth.elapsedSec >= 5 ? (totalWithFiles / (1024 * 1024)) * (3600 / bandwidth.elapsedSec) : 0;
   const { width, height, fps, bitrate, rttMs, loss, jitterMs, route } = stats || {};
   const quality = stats ? connectionQuality(stats) : stats === null ? 'Stats unavailable' : 'Measuring…';
   const speed = !Number.isFinite(bitrate) ? null : bitrate >= 1000000
@@ -216,15 +231,15 @@ export function VideoMetrics({ getPeer, onSample, presetLabel }) {
     : quality === 'Good' ? 'Latency and packet loss are low. A still screen can use fewer frames.'
     : 'Some readings need more video traffic or are unavailable on this device.';
   return (
-    <div className="vd-stats">
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+    <div className="vd-stats" data-expanded={expanded ? 'true' : 'false'}>
+      <button type="button" aria-expanded={expanded} onClick={toggleExpanded}>
         <span className="sr-only">Connection quality</span>
         <strong data-quality={quality}><Activity />{quality}</strong>
         {presetLabel && <span>{presetLabel}</span>}
         {width && height ? <span>{width}×{height}</span> : null}
         {Number.isFinite(fps) && <span>{Math.round(fps)} fps</span>}
         {speed && <span>{speed}</span>}
-        {bandwidth.totalBytes > 0 && <span>{formatDataBytes(bandwidth.totalBytes)}</span>}
+        {totalWithFiles > 0 && <span>{formatDataBytes(totalWithFiles)}</span>}
         {Number.isFinite(rttMs) && <span>{rttMs} ms RTT</span>}
         <span className="vd-stats-toggle">Details <ChevronDown /></span>
       </button>
@@ -234,8 +249,8 @@ export function VideoMetrics({ getPeer, onSample, presetLabel }) {
             <div><dt>Packet loss</dt><dd>{Number.isFinite(loss) ? (loss * 100).toFixed(1) + '%' : '—'}</dd></div>
             <div><dt>Jitter</dt><dd>{Number.isFinite(jitterMs) ? jitterMs + ' ms' : '—'}</dd></div>
             <div><dt>Video route</dt><dd>{route || '—'}</dd></div>
-            <div><dt>Data used</dt><dd>{formatDataBytes(bandwidth.totalBytes)} ({formatDuration(bandwidth.elapsedSec)})</dd></div>
-            <div><dt>Est. rate</dt><dd>{bandwidth.mbPerHour > 0 ? `${Math.round(bandwidth.mbPerHour)} MB/hr` : '—'}</dd></div>
+            <div><dt>Data used</dt><dd>{formatDataBytes(totalWithFiles)} ({formatDuration(bandwidth.elapsedSec)})</dd></div>
+            <div><dt>Est. rate</dt><dd>{totalMbPerHour > 0 ? `${Math.round(totalMbPerHour)} MB/hr` : '—'}</dd></div>
           </dl>
           {history.length > 1 && (
             <div className="vd-graphs">

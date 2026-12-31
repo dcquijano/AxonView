@@ -9,7 +9,7 @@ import {
   FileUp, History, MessageSquare, UserCheck, UserX, SlidersHorizontal, ArrowRight,
   ChevronDown, ScreenShare, FolderInput,
   ZoomIn, ZoomOut, ScanLine, Gauge, Volume2, VolumeX, PenLine, MoveUpRight, Square, Eraser,
-  Hand, MousePointerClick, Coffee, Zap, Highlighter,
+  Hand, MousePointerClick, Coffee, Zap, Highlighter, Mic, MicOff, Video, PictureInPicture2, Clipboard,
 } from 'lucide-react';
 import {
   DeviceStrip, EmptyDisplay, IconButton, PermissionSwitch, UpdateNotice, WorkspaceHeader, WorkspaceSidebar,
@@ -19,8 +19,10 @@ import { bindRemotePointer } from '../lib/remotePointer';
 import { applyQualityToPeer, useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
 import {
   AnnotationLayer, ANNOTATION_COLORS, ConnectionTestPanel, DeviceCards, DisplayPicker, DisplayRequestDialog,
-  FloatingToolbar, GamePad, PairingQr, QrScanner, QualityBadge, SessionSettings, ShortcutBar,
+  FloatingToolbar, GamePad, PairingQr, QrScanner, QualityBadge, RecordingConsentDialog, SessionSettings, ShortcutBar,
 } from './SessionFeatures';
+import SecurityModal from './SecurityModal';
+import { t as tr } from '../lib/i18n';
 import { bindZoomGestures, NO_ZOOM, panBy, pinchStep, revealPoint, zoomAt, zoomTransform } from '../lib/pinchZoom';
 import { bindTouchpad } from '../lib/touchpad';
 import {
@@ -32,7 +34,7 @@ import { normalizePreset, VIDEO_PRESETS } from '../lib/videoMetrics';
 import { createHaptics } from '../lib/haptics';
 import { buildPairingLink, parsePairingLink } from '../lib/pairingLink';
 import { createKeepAwake } from '../lib/keepAwake';
-import { checkPhoneStorage, createNativeFileSink } from '../lib/mobileFiles';
+import { checkPhoneStorage, clearPhonePartials, createNativeFileSink } from '../lib/mobileFiles';
 import { nativeDeviceName } from '../lib/deviceName';
 import SetupGuide from './SetupGuide';
 import LanPairing from './LanPairing';
@@ -93,7 +95,10 @@ function playNotificationChime() {
   }
 }
 
-const VIEWER_EXTRA_TYPES = new Set(['displays', 'display-response']);
+const VIEWER_EXTRA_TYPES = new Set([
+  'displays', 'display-response', 'clipboard-image',
+  'recording-request', 'recording-response', 'recording-stop', 'voice-state',
+]);
 const RETRY_NETWORK_ERRORS = ['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'peer-unavailable'];
 
 function cleanDisplays(list) {
@@ -131,6 +136,20 @@ export default function RemoteDesktopWorkspace() {
   const [remoteIp, setRemoteIp] = useState(() => initialPairing?.lanHost || '');
   const [remotePort, setRemotePort] = useState(() => initialPairing?.lanPort || '47890');
   const [remotePin, setRemotePin] = useState('');
+  const [remoteTotp, setRemoteTotp] = useState('');
+  const [showSecurity, setShowSecurity] = useState(false);
+  const [remoteAllowsClipboard, setRemoteAllowsClipboard] = useState(true);
+  const [clipboardImageOffer, setClipboardImageOffer] = useState(null);
+  const [recording, setRecording] = useState(false);
+  const [recordingPeerActive, setRecordingPeerActive] = useState(false);
+  const [recordingRequest, setRecordingRequest] = useState(null);
+  const mediaRecorderRef = useRef(null);
+  const recordedChunksRef = useRef([]);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [peerVoiceActive, setPeerVoiceActive] = useState(false);
+  const voiceStreamRef = useRef(null);
+  const voiceSenderRef = useRef(null);
+  const [pipActive, setPipActive] = useState(false);
   const [showRelaySettings, setShowRelaySettings] = useState(false);
   const [turnConfig, setTurnConfig] = useState(() => (api ? { urls: '', username: '', credential: '' } : loadTurnConfig()));
   const [turnEncrypted, setTurnEncrypted] = useState(null);
@@ -154,8 +173,8 @@ export default function RemoteDesktopWorkspace() {
   const [inputMode, setInputMode] = useState(() => loadPref('veloxdesk.inputMode', 'direct')); // 'direct' | 'touchpad'
   const [cursor, setCursor] = useState({ nx: 0.5, ny: 0.5 });
   const cursorRef = useRef({ nx: 0.5, ny: 0.5 });
-  const [lowLatency, setLowLatency] = useState(() => Boolean(loadPref('veloxdesk.lowLatency', false)));
   const [lowLatencyHint, setLowLatencyHint] = useState(false);
+  const [metricsExpanded, setMetricsExpanded] = useState(false);
   const poorSamples = useRef(0);
   const [keepAwake, setKeepAwake] = useState(() => loadPref('veloxdesk.keepAwake', true) !== false);
   const keepAwakeRef = useRef(null);
@@ -288,6 +307,8 @@ export default function RemoteDesktopWorkspace() {
   const sourcesRef = useRef([]);
   const selectedSourceIdRef = useRef('');
   const hostInfoRef = useRef(null);
+  const allowClipboardRef = useRef(true);
+  useEffect(() => { allowClipboardRef.current = hostInfo?.allowClipboard !== false; }, [hostInfo?.allowClipboard]);
 
   const viewerPcRef = useRef(null);
   const viewerDcRef = useRef(null);
@@ -767,6 +788,7 @@ export default function RemoteDesktopWorkspace() {
       const metadata = {
         type: 'source-meta', kind: source.kind, name: source.name,
         allowRemoteControl: Boolean(source.kind === 'screen' && source.bounds && hostInfoRef.current?.allowRemoteControl),
+        allowClipboard: hostInfoRef.current?.allowClipboard !== false,
         audio: Boolean(audioTrack && shareAudioRef.current),
         annotations: Boolean(source.kind === 'screen' && source.bounds && allowAnnotationsRef.current),
         supports60Fps: Boolean(allow60FpsRef.current),
@@ -932,7 +954,9 @@ export default function RemoteDesktopWorkspace() {
           hostName: hostInfoRef.current?.hostname || 'AxonView PC',
           allowRemoteControl: Boolean(hostInfoRef.current?.allowRemoteControl),
           allowFileTransfer: hostInfoRef.current?.allowFileTransfer !== false,
+          allowClipboard: hostInfoRef.current?.allowClipboard !== false,
         });
+        api?.logActivity?.({ event: 'session-start', detail: 'Internet viewer connected', peer: viewerName, transport: 'Internet' });
         shareSource(selectedSourceIdRef.current, { conn, peer });
       };
 
@@ -957,6 +981,7 @@ export default function RemoteDesktopWorkspace() {
           const expectedPin = String(hostInfoRef.current?.pin || '').trim();
           if (!constantTimePinEqual(msg.pin, expectedPin)) {
             const { globalLocked } = limiter.recordFailure(conn.peer);
+            api?.logActivity?.({ event: 'auth-failed', detail: 'Invalid session PIN', peer: conn.peer, transport: 'Internet' });
             conn.send({ type: 'auth-fail', reason: 'Invalid session PIN' });
             if (globalLocked) {
               api?.notify?.('AxonView Security Alert', 'Repeated invalid PIN attempts paused Internet access for 5 minutes.');
@@ -969,6 +994,16 @@ export default function RemoteDesktopWorkspace() {
               }
             }, 150);
             return;
+          }
+          if (hostInfoRef.current?.totpEnabled && api?.verifyTotp) {
+            const check = await api.verifyTotp(msg.totp);
+            if (!check?.ok) {
+              limiter.recordFailure(conn.peer);
+              api?.logActivity?.({ event: 'auth-2fa-failed', detail: check?.reason || 'Invalid 2FA code', peer: conn.peer, transport: 'Internet' });
+              conn.send({ type: 'auth-fail', reason: check?.reason || 'Two-factor authentication code required.' });
+              setTimeout(() => { try { conn.close(); } catch { /* Ignore */ } }, 150);
+              return;
+            }
           }
           limiter.clear(conn.peer);
 
@@ -1291,7 +1326,7 @@ export default function RemoteDesktopWorkspace() {
     setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
     setLinkReady(true);
     onViewerMessageRef.current?.({ ...msg, type: 'auth-ok' });
-    const preset = settingsRef.current.videoPreset || (lowLatency ? 'saver' : 'auto');
+    const preset = settingsRef.current.videoPreset || 'auto';
     if (preset !== 'auto' || settingsRef.current.prefer60Fps) {
       sendToHost({ type: 'quality', mode: preset, prefer60Fps: Boolean(settingsRef.current.prefer60Fps) });
     }
@@ -1300,6 +1335,7 @@ export default function RemoteDesktopWorkspace() {
   const viewerAuth = () => ({
     type: 'auth',
     pin: remotePin.trim(),
+    ...(remoteTotp.trim() ? { totp: remoteTotp.trim() } : {}),
     viewerName: isNativeMobile
       ? nativeDeviceName(Capacitor.getPlatform())
       : api ? hostInfoRef.current?.hostname || 'Desktop PC' : 'Web Browser',
@@ -1324,6 +1360,7 @@ export default function RemoteDesktopWorkspace() {
       setRemoteAudio(Boolean(msg.audio));
       setRemoteAnnotations(Boolean(msg.annotations));
       setSupports60Fps(Boolean(msg.supports60Fps));
+      if (typeof msg.allowClipboard === 'boolean') setRemoteAllowsClipboard(msg.allowClipboard);
     } else if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
       const files = connectMode === 'internet' ? getInternetViewerFiles() : getWebFiles();
       files.handleMessage(msg);
@@ -1448,6 +1485,7 @@ export default function RemoteDesktopWorkspace() {
       host: remoteIp,
       port: remotePort,
       pin: remotePin,
+      totp: remoteTotp.trim(),
       viewerName: hostInfo?.hostname,
     });
     if (!attempt.isCurrent()) return;
@@ -1496,6 +1534,16 @@ export default function RemoteDesktopWorkspace() {
         setStreamHasAudio(false);
         setAudioMuted(true);
         setRemoteAnnotations(false);
+        setPeerVoiceActive(false);
+        setRecordingPeerActive(false);
+        setClipboardImageOffer(null);
+        stopLocalRecording(false);
+        if (voiceStreamRef.current) {
+          voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+          voiceStreamRef.current = null;
+        }
+        voiceSenderRef.current = null;
+        setVoiceActive(false);
         zoomRef.current = NO_ZOOM;
         setZoomState(NO_ZOOM);
       },
@@ -1682,6 +1730,30 @@ export default function RemoteDesktopWorkspace() {
       case 'annotation-clear':
         api?.clearAnnotations?.();
         return true;
+      case 'clipboard-image':
+        if (allowClipboardRef.current && typeof msg.dataUrl === 'string' && msg.dataUrl.startsWith('data:image/png;base64,') && msg.dataUrl.length <= 860000) {
+          setClipboardImageOffer({ channel: 'host', dataUrl: msg.dataUrl });
+        }
+        return true;
+      case 'recording-request':
+        setRecordingRequest({ from: (connectedViewer || internetHostViewer)?.name || 'The viewer', role: 'host' });
+        playNotificationChime();
+        return true;
+      case 'recording-response':
+        if (msg.accepted) {
+          api?.logActivity?.({ event: 'recording-consent', detail: 'Viewer approved recording' });
+          beginLocalRecording();
+        } else {
+          setViewerNotice('The viewer declined recording.');
+        }
+        return true;
+      case 'recording-stop':
+        stopLocalRecording(false);
+        setRecordingPeerActive(false);
+        return true;
+      case 'voice-state':
+        setPeerVoiceActive(Boolean(msg.active));
+        return true;
       default:
         return false;
     }
@@ -1708,6 +1780,155 @@ export default function RemoteDesktopWorkspace() {
     } else if (msg.type === 'display-response') {
       setDisplayPending(false);
       if (!msg.ok) setViewerNotice(String(msg.reason || 'The host declined the display request.').slice(0, 160));
+    } else if (msg.type === 'clipboard-image' && remoteAllowsClipboard && typeof msg.dataUrl === 'string' && msg.dataUrl.startsWith('data:image/png;base64,') && msg.dataUrl.length <= 860000) {
+      setClipboardImageOffer({ channel: 'viewer', dataUrl: msg.dataUrl });
+    } else if (msg.type === 'recording-request') {
+      setRecordingRequest({ from: remoteHostName || 'The host PC', role: 'viewer' });
+      playNotificationChime();
+    } else if (msg.type === 'recording-response') {
+      if (msg.accepted) {
+        beginLocalRecording();
+      } else {
+        setViewerNotice('The host declined session recording.');
+      }
+    } else if (msg.type === 'recording-stop') {
+      stopLocalRecording(false);
+      setRecordingPeerActive(false);
+    } else if (msg.type === 'voice-state') {
+      setPeerVoiceActive(Boolean(msg.active));
+    }
+  };
+
+  const beginLocalRecording = () => {
+    if (mediaRecorderRef.current) return;
+    const video = remoteVideoRef.current;
+    const stream = video?.srcObject || hostStreamRef.current || internetHostStreamRef.current;
+    if (!stream || typeof MediaRecorder === 'undefined') {
+      setViewerNotice('Session recording is not supported on this device.');
+      return;
+    }
+    try {
+      const mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find((m) =>
+        MediaRecorder.isTypeSupported?.(m)) || '';
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordedChunksRef.current.push(e.data);
+      };
+      recorder.onstop = () => {
+        const chunks = recordedChunksRef.current;
+        recordedChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        setRecording(false);
+        if (!chunks.length) return;
+        const blob = new Blob(chunks, { type: mime || 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `axonview-session-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      };
+      recorder.start(1000);
+      mediaRecorderRef.current = recorder;
+      setRecording(true);
+      setRecordingPeerActive(true);
+    } catch {
+      setViewerNotice('Could not start recording.');
+    }
+  };
+
+  const stopLocalRecording = (notifyPeer = true) => {
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch { /* ignore */ }
+    setRecording(false);
+    if (notifyPeer) {
+      setRecordingPeerActive(false);
+      if (viewerStatus === 'connected') sendToHost({ type: 'recording-stop' });
+      if (activeHostViewer) sendToViewer({ type: 'recording-stop' });
+    }
+  };
+
+  const requestRecording = () => {
+    if (recording) {
+      stopLocalRecording(true);
+      return;
+    }
+    if (viewerStatus === 'connected') {
+      sendToHost({ type: 'recording-request' });
+      setViewerNotice('Waiting for the host to approve recording…');
+    } else if (activeHostViewer) {
+      sendToViewer({ type: 'recording-request' });
+    }
+  };
+
+  const respondRecording = (accepted) => {
+    const req = recordingRequest;
+    setRecordingRequest(null);
+    if (!req) return;
+    if (req.role === 'host') {
+      sendToViewer({ type: 'recording-response', accepted });
+      if (accepted) {
+        api?.logActivity?.({ event: 'recording-consent', detail: 'Host approved recording' });
+        setRecordingPeerActive(true);
+      }
+    } else {
+      sendToHost({ type: 'recording-response', accepted });
+      if (accepted) setRecordingPeerActive(true);
+    }
+  };
+
+  const toggleVoice = async () => {
+    if (voiceActive) {
+      voiceStreamRef.current?.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+      if (voiceSenderRef.current) {
+        try { await voiceSenderRef.current.replaceTrack(null); } catch { /* ignore */ }
+      }
+      setVoiceActive(false);
+      if (viewerStatus === 'connected') sendToHost({ type: 'voice-state', active: false });
+      else if (activeHostViewer) sendToViewer({ type: 'voice-state', active: false });
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setViewerNotice('Microphone access is unavailable on this device.');
+      return;
+    }
+    try {
+      const pc = viewerPcRef.current || internetViewerCallRef.current?.peerConnection || hostPcRef.current || internetHostCallRef.current?.peerConnection;
+      if (!pc) return;
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+      const track = mic.getAudioTracks()[0];
+      voiceStreamRef.current = mic;
+      if (voiceSenderRef.current) {
+        await voiceSenderRef.current.replaceTrack(track);
+      } else {
+        voiceSenderRef.current = pc.addTrack(track, mic);
+      }
+      setVoiceActive(true);
+      if (viewerStatus === 'connected') sendToHost({ type: 'voice-state', active: true });
+      else if (activeHostViewer) sendToViewer({ type: 'voice-state', active: true });
+    } catch {
+      setViewerNotice('Microphone permission was denied.');
+    }
+  };
+
+  const togglePip = async () => {
+    const video = remoteVideoRef.current;
+    if (!video || !document.pictureInPictureEnabled) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        setPipActive(false);
+      } else {
+        await video.requestPictureInPicture();
+        setPipActive(true);
+      }
+    } catch {
+      setViewerNotice('Picture-in-picture could not start on this device.');
     }
   };
 
@@ -1720,10 +1941,7 @@ export default function RemoteDesktopWorkspace() {
 
   const applyVideoPreset = (preset, prefer60Fps = Boolean(settingsRef.current.prefer60Fps)) => {
     const normalized = normalizePreset(preset);
-    const isSaver = normalized === 'saver';
-    setLowLatency(isSaver);
     setLowLatencyHint(false);
-    savePref('veloxdesk.lowLatency', isSaver);
     const nextSettings = { ...settingsRef.current, videoPreset: normalized, prefer60Fps };
     settingsRef.current = nextSettings;
     setSettingsState(nextSettings);
@@ -1733,8 +1951,9 @@ export default function RemoteDesktopWorkspace() {
     }
   };
 
-  const toggleLowLatency = (next = !lowLatency) => {
-    applyVideoPreset(next ? 'saver' : 'auto');
+  const toggleLowLatency = (next) => {
+    const isSaver = next !== undefined ? next : (settingsRef.current.videoPreset || 'auto') !== 'saver';
+    applyVideoPreset(isSaver ? 'saver' : 'auto');
   };
 
   const toggleAudio = () => {
@@ -1864,8 +2083,7 @@ export default function RemoteDesktopWorkspace() {
       saveSessionSettings(next);
     }
     if (next.videoPreset !== previous.videoPreset || next.prefer60Fps !== previous.prefer60Fps) {
-      setLowLatency(next.videoPreset === 'saver');
-      savePref('veloxdesk.lowLatency', next.videoPreset === 'saver');
+      setLowLatencyHint(false);
       if (viewerStatus === 'connected' || linkReady) {
         sendToHost({ type: 'quality', mode: next.videoPreset, prefer60Fps: Boolean(next.prefer60Fps) });
       }
@@ -2049,7 +2267,13 @@ export default function RemoteDesktopWorkspace() {
     allow60FpsRef.current = next;
     savePref('veloxdesk.allow60Fps', next);
     resendSourceMeta({ supports60Fps: Boolean(next) });
-    applyQualityToPeer(hostPcRef.current || internetHostCallRef.current?.peerConnection, hostQualityRef.current, {
+    const pc = hostPcRef.current || internetHostCallRef.current?.peerConnection;
+    const videoTrack = pc?.getSenders?.().find((s) => s.track?.kind === 'video')?.track;
+    if (videoTrack?.applyConstraints) {
+      const target = next ? 60 : 30;
+      videoTrack.applyConstraints({ frameRate: { ideal: target, max: target } }).catch(() => {});
+    }
+    applyQualityToPeer(pc, hostQualityRef.current, {
       prefer60Fps: hostPrefer60Ref.current,
       allow60Fps: Boolean(next),
     });
@@ -2108,9 +2332,12 @@ export default function RemoteDesktopWorkspace() {
     setTimeout(() => document.getElementById?.('rd-pin')?.focus(), 80);
   };
 
+  const lowLatency = (settings.videoPreset || 'auto') === 'saver';
+  const sessionFileBytes = fileTransfers.reduce((sum, t) => sum + (Number(t.transferred) || 0), 0);
+
   const onVideoSample = (sample) => {
     setLiveStats(sample || null);
-    if (!sample || lowLatency) return;
+    if (!sample || (settingsRef.current.videoPreset || 'auto') === 'saver') return;
     const poor = sample.loss >= 0.05 || sample.rttMs >= 350 || (Number.isFinite(sample.bitrate) && sample.bitrate > 0 && sample.bitrate < 300000);
     poorSamples.current = poor ? poorSamples.current + 1 : 0;
     if (poorSamples.current >= 3) setLowLatencyHint(true);
@@ -2159,7 +2386,28 @@ export default function RemoteDesktopWorkspace() {
   const clipboardSession = activeFileTarget === 'viewer'
     ? viewerSessionRef.current?.current : epochRef.current;
   const sendClipboard = (text) => {
+    if (activeFileTarget === 'host' && hostInfoRef.current?.allowClipboard === false) return false;
+    if (activeFileTarget === 'viewer' && !remoteAllowsClipboard) return false;
     const msg = { type: 'clipboard', text };
+    if (activeFileTarget === 'host') {
+      if (epochRef.current !== clipboardSession || !sharing.current) return false;
+      if (hostUsesInternet) {
+        if (!internetHostConnRef.current?.open) return false;
+        internetHostConnRef.current.send(msg);
+      } else api.hostSendSignal(msg);
+    } else {
+      if (!clipboardSession?.isCurrent() || !clipboardSession.authenticated) return false;
+      if (viewerTransportRef.current === 'internet') {
+        if (!internetViewerConnRef.current?.open) return false;
+        internetViewerConnRef.current.send(msg);
+      } else sendViewerSignal(msg);
+    }
+    return true;
+  };
+  const sendClipboardImage = (dataUrl) => {
+    if (activeFileTarget === 'host' && hostInfoRef.current?.allowClipboard === false) return false;
+    if (activeFileTarget === 'viewer' && !remoteAllowsClipboard) return false;
+    const msg = { type: 'clipboard-image', dataUrl };
     if (activeFileTarget === 'host') {
       if (epochRef.current !== clipboardSession || !sharing.current) return false;
       if (hostUsesInternet) {
@@ -2224,9 +2472,16 @@ export default function RemoteDesktopWorkspace() {
     if (endpoint) endpoint.cancel(t.id);
     else if (api) api.cancelFile(t.channel, t.id);
   };
+  const handleClearPartials = () => {
+    webFilesRef.current?.clearPartials();
+    internetViewerFilesRef.current?.clearPartials();
+    internetHostFilesRef.current?.clearPartials();
+    if (api?.clearPartials) api.clearPartials().catch(() => {});
+    if (isNativeMobile && VeloxDevice) clearPhonePartials(VeloxDevice);
+  };
   const handleClearFinished = () =>
     setFileTransfers((prev) =>
-      prev.filter((t) => ['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status))
+      prev.filter((t) => t.canResume || ['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status))
     );
 
   const handleSendChat = async (text) => {
@@ -2298,6 +2553,7 @@ export default function RemoteDesktopWorkspace() {
     if (!setupAvailable && openToolModal === 'setup') setOpenToolModal(null);
   }, [setupAvailable, openToolModal]);
 
+  const lang = settings.lang || 'en';
   return (
     <section ref={sectionRef}
       className={`vd-workspace ${native ? 'vd-native' : 'vd-web'}${viewerStatus === 'connected' ? ' vd-session-live' : ''}`}
@@ -2317,10 +2573,12 @@ export default function RemoteDesktopWorkspace() {
       />
       <div className={native ? 'vd-body vd-has-sidebar' : 'vd-body'}>
       {native && (
-        <WorkspaceSidebar collapsed={sidebarCollapsed} host={isElectron}
+        <WorkspaceSidebar collapsed={sidebarCollapsed} host={isElectron} lang={lang}
           onToggle={() => setSidebarCollapsed(v => { savePref('veloxdesk.sidebarCollapsed', !v); return !v; })}
           transfers={activeTransferCount} unread={unreadChatCount} setupAvailable={setupAvailable}
-          onNavigate={navigateTo} openTool={setOpenToolModal} onSettings={() => setShowSettings(true)} />
+          onNavigate={navigateTo} openTool={setOpenToolModal}
+          onSettings={() => setShowSettings(true)}
+          onSecurity={() => setShowSecurity(true)} />
       )}
       <div className="vd-wrap vd-content">
         {setupAvailable && (
@@ -2354,7 +2612,7 @@ export default function RemoteDesktopWorkspace() {
           <div className="vd-viewer">
             <div className="vd-surface vd-connect" hidden={viewerStatus === 'connected'}>
               <div className="vd-row">
-                <h2 className="vd-heading"><Cable /> Connect to a PC</h2>
+                <h2 className="vd-heading"><Cable /> {tr(lang, 'connectToPc')}</h2>
                 <div className="vd-segment" role="group" aria-label="Connection method">
                   {['internet', 'lan'].map(mode => (
                     <button type="button" key={mode} disabled={viewerBusy}
@@ -2398,12 +2656,21 @@ export default function RemoteDesktopWorkspace() {
                   </>
                 )}
                 <label htmlFor="rd-pin">
-                  Session PIN
+                  {tr(lang, 'sessionPin')}
                   <span className="vd-field">
                     <LockKeyhole />
                     <input id="rd-pin" name="remotePin" disabled={viewerBusy} type="password" maxLength={6}
                       autoComplete="one-time-code" inputMode="numeric" value={remotePin}
                       onChange={e => setRemotePin(e.target.value)} placeholder="6 digits" required />
+                  </span>
+                </label>
+                <label htmlFor="rd-totp">
+                  {tr(lang, 'twoFactorCode')}
+                  <span className="vd-field">
+                    <ShieldCheck />
+                    <input id="rd-totp" name="remoteTotp" disabled={viewerBusy} type="text" maxLength={9}
+                      autoComplete="one-time-code" value={remoteTotp}
+                      onChange={e => setRemoteTotp(e.target.value)} placeholder="6-digit or backup" />
                   </span>
                 </label>
                 {viewerBusy ? (
@@ -2655,6 +2922,21 @@ export default function RemoteDesktopWorkspace() {
                           onClick={() => sendToHost({ type: 'annotation-clear' })}><Eraser /></button>
                       </span>
                     )}
+                    <button type="button" aria-pressed={voiceActive} onClick={toggleVoice}
+                      title={voiceActive ? 'Mute your microphone' : 'Start voice chat (uses microphone)'}>
+                      {voiceActive ? <Mic /> : <MicOff />} {voiceActive ? tr(lang, 'voiceOn') : tr(lang, 'voiceOff')}
+                    </button>
+                    <button type="button" aria-pressed={recording || recordingPeerActive} onClick={requestRecording}
+                      className={recording || recordingPeerActive ? 'vd-rec-active' : undefined}
+                      title="Record session (requires both participants' consent)">
+                      <Video /> {recording || recordingPeerActive ? tr(lang, 'stopRec') : tr(lang, 'record')}
+                    </button>
+                    {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                      <button type="button" aria-pressed={pipActive} onClick={togglePip}
+                        title="Open remote screen in Picture-in-Picture">
+                        <PictureInPicture2 /> {tr(lang, 'pip')}
+                      </button>
+                    )}
                     <button type="button" aria-pressed={keepAwake}
                       title="Keep this device's screen on during the session"
                       onClick={() => setKeepAwake(v => { savePref('veloxdesk.keepAwake', !v); return !v; })}>
@@ -2669,12 +2951,22 @@ export default function RemoteDesktopWorkspace() {
                 )}
 
                 {viewerStatus === 'connected' && settings.qualityBadge && (
-                  <QualityBadge stats={liveStats} dock={toolbarDock} lowLatency={lowLatency} />
+                  <QualityBadge stats={liveStats} dock={toolbarDock} lowLatency={lowLatency}
+                    expanded={metricsExpanded} onClick={() => setMetricsExpanded((v) => !v)} />
+                )}
+                {viewerStatus === 'connected' && (recording || recordingPeerActive) && (
+                  <span className="vd-rec-badge" role="status">● REC</span>
+                )}
+                {viewerStatus === 'connected' && peerVoiceActive && (
+                  <span className="vd-voice-badge" role="status">Mic on</span>
                 )}
 
                 {viewerStatus === 'connected' && settings.layout === 'gaming' && canSendInput && controlActive &&
                   !annotating && coarsePointer && (
-                  <GamePad pad={settings.gamePad} onKey={sendGameKey} />
+                  <GamePad pad={settings.gamePad} onKey={sendGameKey}
+                    scale={settings.padScale || 1}
+                    padOffsetX={settings.padOffsetX || 0} padOffsetY={settings.padOffsetY || 0}
+                    actionsOffsetX={settings.actionsOffsetX || 0} actionsOffsetY={settings.actionsOffsetY || 0} />
                 )}
 
                 {viewerStatus === 'connected' && (viewerNotice || lowLatencyHint) && (
@@ -2696,7 +2988,9 @@ export default function RemoteDesktopWorkspace() {
 
               {viewerStatus === 'connected' && (
                 <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection}
-                  onSample={onVideoSample} presetLabel={VIDEO_PRESETS[settings.videoPreset || 'auto']?.label} />
+                  onSample={onVideoSample} presetLabel={VIDEO_PRESETS[settings.videoPreset || 'auto']?.label}
+                  extraBytes={sessionFileBytes} expanded={metricsExpanded}
+                  onToggleExpanded={() => setMetricsExpanded((v) => !v)} />
               )}
               {viewerStatus === 'connected' && settings.layout === 'productivity' && canSendInput && controlActive &&
                 coarsePointer && settings.shortcuts.length > 0 && (
@@ -2823,9 +3117,17 @@ export default function RemoteDesktopWorkspace() {
             </div>
 
             {activeFileTarget && (
-              <ClipboardTools key={activeFileTarget + fileTargetLabel} name={fileTargetLabel} send={sendClipboard}
+              <ClipboardTools
+                key={activeFileTarget + fileTargetLabel}
+                name={fileTargetLabel}
+                send={sendClipboard}
+                sendImage={sendClipboardImage}
                 offer={clipboardOffer?.channel === activeFileTarget ? clipboardOffer : null}
-                clear={() => setClipboardOffer(null)} />
+                imageOffer={clipboardImageOffer?.channel === activeFileTarget ? clipboardImageOffer : null}
+                clear={() => setClipboardOffer(null)}
+                clearImage={() => setClipboardImageOffer(null)}
+                disabled={activeFileTarget === 'host' ? hostInfo?.allowClipboard === false : !remoteAllowsClipboard}
+              />
             )}
 
           </div>
@@ -2841,7 +3143,9 @@ export default function RemoteDesktopWorkspace() {
                 </div>
                 {activeHostViewer && (
                   <div className="vd-notice" role="status">
-                    <span>Sharing with {activeHostViewer.name} ({activeHostViewer.address})</span>
+                    <span>Sharing with {activeHostViewer.name} ({activeHostViewer.address}){recordingPeerActive ? ' · ● REC' : ''}{peerVoiceActive ? ' · Mic on' : ''}</span>
+                    <button type="button" onClick={requestRecording}>{recording || recordingPeerActive ? tr(lang, 'stopRec') : tr(lang, 'record')}</button>
+                    <button type="button" onClick={toggleVoice}>{voiceActive ? tr(lang, 'voiceOn') : tr(lang, 'voiceOff')}</button>
                     <button type="button" onClick={() => stopSharing()}>Disconnect</button>
                   </div>
                 )}
@@ -2904,9 +3208,17 @@ export default function RemoteDesktopWorkspace() {
                   disabled={!canControl || !selectedSource?.bounds}
                   checked={Boolean(canControl && selectedSource?.bounds && hostInfo?.allowRemoteControl)}
                   onChange={async next => setHostInfo(await api.setRemoteControl(next))} />
-                <PermissionSwitch icon={FolderInput} label="Allow incoming files"
+                <PermissionSwitch icon={FolderInput} label={tr(lang, 'allowFiles')}
                   checked={hostInfo?.allowFileTransfer !== false}
                   onChange={async next => setHostInfo(await api.setFileTransfer(next))} />
+                <PermissionSwitch icon={Clipboard} label={tr(lang, 'allowClipboard')}
+                  description="Allow text and PNG screenshot clipboard sharing."
+                  checked={hostInfo?.allowClipboard !== false}
+                  onChange={async next => {
+                    const updated = await api.setClipboard?.(next);
+                    if (updated) setHostInfo(updated);
+                    resendSourceMeta({ allowClipboard: Boolean(next) });
+                  }} />
                 <PermissionSwitch icon={UserCheck} label="Require connection approval"
                   checked={hostInfo?.requireApproval !== false}
                   onChange={async next => setHostInfo(await api.setRequireApproval(next))} />
@@ -2952,6 +3264,7 @@ export default function RemoteDesktopWorkspace() {
           onDecline={handleDeclineFile}
           onResume={handleResumeFile}
           onCancel={handleCancelFile}
+          onClearPartials={handleClearPartials}
           onReveal={(p) => api?.revealFile(p)}
           onOpenFolder={() => api?.openReceivedFolder()}
           onOpenDownloads={(name) => (name ? api?.revealDownload?.(name) : api?.openDownloadsFolder?.())}
@@ -3051,6 +3364,11 @@ export default function RemoteDesktopWorkspace() {
         iceServers={buildIceServers(turnConfig)} turnConfigured={Boolean(turnConfig.urls)}
         lowLatency={lowLatency} onEnableLowLatency={() => toggleLowLatency(true)} />
       {isElectron && <DisplayRequestDialog request={displayRequest} onRespond={respondDisplayRequest} />}
+      <RecordingConsentDialog request={recordingRequest} onRespond={respondRecording} />
+      {isElectron && (
+        <SecurityModal open={showSecurity} onClose={() => setShowSecurity(false)}
+          api={api} info={hostInfo} setInfo={setHostInfo} />
+      )}
       <SessionSettings open={showSettings} onClose={() => setShowSettings(false)} settings={settings}
         onChange={updateSettings} supports60Fps={supports60Fps}
         hapticsSupported={Boolean(isNativeMobile || (typeof navigator !== 'undefined' && navigator.vibrate))} />
