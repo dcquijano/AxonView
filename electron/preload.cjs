@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   regeneratePin: () => ipcRenderer.invoke('rd:regenerate-pin'),
   setPinTtl: (ttl) => ipcRenderer.invoke('rd:set-pin-ttl', ttl),
   setClipboard: (enabled) => ipcRenderer.invoke('rd:set-clipboard', enabled),
+  readClipboardImage: () => ipcRenderer.invoke('rd:clipboard-read-image'),
+  writeClipboardImage: (dataUrl) => ipcRenderer.invoke('rd:clipboard-write-image', dataUrl),
   getSecuritySettings: () => ipcRenderer.invoke('rd:get-security-settings'),
   totpBeginSetup: () => ipcRenderer.invoke('rd:totp-begin-setup'),
   totpEnable: (code) => ipcRenderer.invoke('rd:totp-enable', code),

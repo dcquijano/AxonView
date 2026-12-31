@@ -98,6 +98,7 @@ function playNotificationChime() {
 const VIEWER_EXTRA_TYPES = new Set([
   'displays', 'display-response', 'clipboard-image',
   'recording-request', 'recording-response', 'recording-stop', 'voice-state',
+  'voice-offer', 'voice-answer',
 ]);
 const RETRY_NETWORK_ERRORS = ['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'peer-unavailable'];
 
@@ -149,6 +150,8 @@ export default function RemoteDesktopWorkspace() {
   const [peerVoiceActive, setPeerVoiceActive] = useState(false);
   const voiceStreamRef = useRef(null);
   const voiceSenderRef = useRef(null);
+  const voiceSenderPcRef = useRef(null);
+  const voiceAudioRef = useRef(null);
   const [pipActive, setPipActive] = useState(false);
   const [showRelaySettings, setShowRelaySettings] = useState(false);
   const [turnConfig, setTurnConfig] = useState(() => (api ? { urls: '', username: '', credential: '' } : loadTurnConfig()));
@@ -705,7 +708,17 @@ export default function RemoteDesktopWorkspace() {
             };
           };
           pc.ontrack = (event) => {
-            if (current()) attachViewerStream(attempt, event.streams[0], event.receiver);
+            if (!current()) return;
+            const incomingStream = event.streams[0];
+            if (event.track?.kind === 'audio' && (!incomingStream || !incomingStream.getVideoTracks?.().length)) {
+              const audioEl = voiceAudioRef.current;
+              if (audioEl) {
+                audioEl.srcObject = incomingStream || new MediaStream([event.track]);
+                audioEl.play?.().catch(() => {});
+              }
+              return;
+            }
+            attachViewerStream(attempt, incomingStream, event.receiver);
           };
           pc.onicecandidate = (e) => {
             if (current() && e.candidate) {
@@ -828,6 +841,14 @@ export default function RemoteDesktopWorkspace() {
         });
         if (!call) throw new Error('No media connection');
         internetHostCallRef.current = call;
+        call.peerConnection?.addEventListener?.('track', (event) => {
+          if (event.track?.kind !== 'audio') return;
+          const audioEl = voiceAudioRef.current;
+          if (audioEl) {
+            audioEl.srcObject = event.streams[0] || new MediaStream([event.track]);
+            audioEl.play?.().catch(() => {});
+          }
+        });
         call.on('error', () => {
           if (internetHostCallRef.current === call) stopSharing('Video connection failed. Select a source and reconnect.');
         });
@@ -843,6 +864,14 @@ export default function RemoteDesktopWorkspace() {
         };
         pc.addTrack(track, stream);
         if (audioTrack) pc.addTrack(audioTrack, stream);
+        pc.ontrack = (event) => {
+          if (hostPcRef.current !== pc || event.track?.kind !== 'audio') return;
+          const audioEl = voiceAudioRef.current;
+          if (audioEl) {
+            audioEl.srcObject = event.streams[0] || new MediaStream([event.track]);
+            audioEl.play?.().catch(() => {});
+          }
+        };
         pc.onicecandidate = ({ candidate }) => {
           if (candidate && hostPcRef.current === pc)
             api.hostSendSignal({ type: 'ice-candidate', candidate: candidate.toJSON() });
@@ -1449,6 +1478,16 @@ export default function RemoteDesktopWorkspace() {
         const receiver = call.peerConnection?.getReceivers?.().find(r => r.track?.kind === 'video');
         attachViewerStream(attempt, stream, receiver);
       });
+      call.peerConnection?.addEventListener?.('track', (event) => {
+        if (!attempt.isCurrent() || event.track?.kind !== 'audio') return;
+        const incomingStream = event.streams[0];
+        if (incomingStream?.getVideoTracks?.().length) return;
+        const audioEl = voiceAudioRef.current;
+        if (audioEl) {
+          audioEl.srcObject = incomingStream || new MediaStream([event.track]);
+          audioEl.play?.().catch(() => {});
+        }
+      });
       call.on('iceStateChanged', (state) => attempt.mediaState(state));
       call.on('error', () => attempt.fail('The video connection was lost.', call.peerConnection?.iceConnectionState === 'failed'));
       call.on('close', () => attempt.fail('The host stopped sharing its screen.'));
@@ -1543,6 +1582,8 @@ export default function RemoteDesktopWorkspace() {
           voiceStreamRef.current = null;
         }
         voiceSenderRef.current = null;
+        voiceSenderPcRef.current = null;
+        if (voiceAudioRef.current) voiceAudioRef.current.srcObject = null;
         setVoiceActive(false);
         zoomRef.current = NO_ZOOM;
         setZoomState(NO_ZOOM);
@@ -1754,6 +1795,12 @@ export default function RemoteDesktopWorkspace() {
       case 'voice-state':
         setPeerVoiceActive(Boolean(msg.active));
         return true;
+      case 'voice-offer':
+        handleVoiceOffer(msg, 'host');
+        return true;
+      case 'voice-answer':
+        handleVoiceAnswer(msg);
+        return true;
       default:
         return false;
     }
@@ -1796,6 +1843,10 @@ export default function RemoteDesktopWorkspace() {
       setRecordingPeerActive(false);
     } else if (msg.type === 'voice-state') {
       setPeerVoiceActive(Boolean(msg.active));
+    } else if (msg.type === 'voice-offer') {
+      handleVoiceOffer(msg, 'viewer');
+    } else if (msg.type === 'voice-answer') {
+      handleVoiceAnswer(msg);
     }
   };
 
@@ -1881,6 +1932,47 @@ export default function RemoteDesktopWorkspace() {
     }
   };
 
+  const getActiveVoicePc = () =>
+    viewerPcRef.current
+    || internetViewerCallRef.current?.peerConnection
+    || hostPcRef.current
+    || internetHostCallRef.current?.peerConnection
+    || null;
+
+  const renegotiateVoice = async (pc, role) => {
+    if (!pc || pc.signalingState !== 'stable') return;
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const payload = { type: 'voice-offer', sdp: offer.sdp };
+    if (role === 'viewer') sendToHost(payload);
+    else sendToViewer(payload);
+  };
+
+  const handleVoiceOffer = async (msg, role) => {
+    const pc = getActiveVoicePc();
+    if (!pc || pc.signalingState === 'closed' || typeof msg.sdp !== 'string') return;
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      const payload = { type: 'voice-answer', sdp: answer.sdp };
+      if (role === 'viewer') sendToHost(payload);
+      else sendToViewer(payload);
+    } catch {
+      // Ignore stale or conflicting renegotiation offers.
+    }
+  };
+
+  const handleVoiceAnswer = async (msg) => {
+    const pc = getActiveVoicePc();
+    if (!pc || pc.signalingState !== 'have-local-offer' || typeof msg.sdp !== 'string') return;
+    try {
+      await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+    } catch {
+      // Ignore stale renegotiation answers.
+    }
+  };
+
   const toggleVoice = async () => {
     if (voiceActive) {
       voiceStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1898,15 +1990,18 @@ export default function RemoteDesktopWorkspace() {
       return;
     }
     try {
-      const pc = viewerPcRef.current || internetViewerCallRef.current?.peerConnection || hostPcRef.current || internetHostCallRef.current?.peerConnection;
+      const pc = getActiveVoicePc();
       if (!pc) return;
+      const role = (viewerPcRef.current || internetViewerCallRef.current?.peerConnection) ? 'viewer' : 'host';
       const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
       const track = mic.getAudioTracks()[0];
       voiceStreamRef.current = mic;
-      if (voiceSenderRef.current) {
+      if (voiceSenderRef.current && voiceSenderPcRef.current === pc) {
         await voiceSenderRef.current.replaceTrack(track);
       } else {
         voiceSenderRef.current = pc.addTrack(track, mic);
+        voiceSenderPcRef.current = pc;
+        await renegotiateVoice(pc, role);
       }
       setVoiceActive(true);
       if (viewerStatus === 'connected') sendToHost({ type: 'voice-state', active: true });
@@ -3445,6 +3540,7 @@ export default function RemoteDesktopWorkspace() {
           </div>
         </div>
       )}
+      <audio ref={voiceAudioRef} autoPlay playsInline style={{ display: 'none' }} />
     </section>
   );
 }

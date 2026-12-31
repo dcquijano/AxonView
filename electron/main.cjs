@@ -9,6 +9,7 @@ const {
   Tray,
   Menu,
   Notification,
+  clipboard,
   nativeImage,
   nativeTheme,
   safeStorage,
@@ -732,7 +733,8 @@ async function startHostServer(port = DEFAULT_PORT) {
             msg.type === 'clipboard-image' || msg.type === 'quality' || msg.type === 'display-request' ||
             msg.type === 'annotation' || msg.type === 'annotation-clear' ||
             msg.type === 'recording-request' || msg.type === 'recording-response' ||
-            msg.type === 'recording-stop' || msg.type === 'voice-state') {
+            msg.type === 'recording-stop' || msg.type === 'voice-state' ||
+            msg.type === 'voice-offer' || msg.type === 'voice-answer') {
           notifyRenderer('rd:host-signal', msg);
         } else if (msg.type === 'input' && allowRemoteControl && activeDisplayBounds) {
           inputController.handleEvent(msg.event, activeDisplayBounds);
@@ -922,6 +924,8 @@ function connectToRemoteHost({ host, port, pin, totp, viewerName, attemptId }) {
         msg.type === 'recording-response' ||
         msg.type === 'recording-stop' ||
         msg.type === 'voice-state' ||
+        msg.type === 'voice-offer' ||
+        msg.type === 'voice-answer' ||
         msg.type === 'disconnected'
       ) {
         notifyRenderer('rd:viewer-signal', { ...msg, attemptId });
@@ -1041,6 +1045,35 @@ function registerIpcHandlers() {
     allowClipboard = Boolean(enabled);
     activityLog?.record({ event: 'permission-changed', detail: `Clipboard ${allowClipboard ? 'enabled' : 'disabled'}` });
     return getLocalNetworkInfo();
+  });
+
+  ipcMain.handle('rd:clipboard-read-image', () => {
+    if (!allowClipboard) return { error: 'Clipboard sharing is turned off by the host.' };
+    try {
+      const img = clipboard.readImage();
+      if (!img || img.isEmpty()) return { error: 'Copy a PNG screenshot/image to your clipboard first.' };
+      const png = img.toPNG();
+      if (png.length > 600 * 1024) {
+        return { error: 'Screenshot exceeds 600 KiB. Send larger images via File Transfer.' };
+      }
+      return { dataUrl: `data:image/png;base64,${png.toString('base64')}` };
+    } catch {
+      return { error: 'Could not read image from system clipboard.' };
+    }
+  });
+
+  ipcMain.handle('rd:clipboard-write-image', (_e, dataUrl) => {
+    try {
+      if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,') || dataUrl.length > 860000) {
+        return { error: 'Unsupported or oversized image.' };
+      }
+      const img = nativeImage.createFromDataURL(dataUrl);
+      if (!img || img.isEmpty()) return { error: 'Could not decode image.' };
+      clipboard.writeImage(img);
+      return { ok: true };
+    } catch {
+      return { error: 'Could not copy image to system clipboard.' };
+    }
   });
 
   ipcMain.handle('rd:get-security-settings', () => ({

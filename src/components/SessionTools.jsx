@@ -183,6 +183,15 @@ export function ClipboardTools({ name, send, sendImage, offer, imageOffer, clear
   async function sendClipboardImage() {
     if (disabled || !sendImage) return setMessage('Clipboard image sharing is unavailable.');
     try {
+      const desktop = typeof window !== 'undefined' ? window.veloxDesktop : null;
+      if (desktop?.readClipboardImage) {
+        const res = await desktop.readClipboardImage();
+        if (res?.error) return setMessage(res.error);
+        if (typeof res?.dataUrl === 'string' && res.dataUrl.startsWith('data:image/png;base64,')) {
+          setMessage(sendImage(res.dataUrl) ? 'Image sent. The recipient can copy or save it.' : 'Session changed. Image was not sent.');
+          return;
+        }
+      }
       if (!navigator.clipboard?.read) return setMessage('This browser does not support reading images from clipboard.');
       const items = await navigator.clipboard.read();
       const imgItem = items.find((item) => item.types.includes('image/png'));
@@ -209,6 +218,19 @@ export function ClipboardTools({ name, send, sendImage, offer, imageOffer, clear
   }
   async function receiveImage() {
     try {
+      const desktop = typeof window !== 'undefined' ? window.veloxDesktop : null;
+      if (desktop?.writeClipboardImage) {
+        const res = await desktop.writeClipboardImage(imageOffer.dataUrl);
+        if (res?.ok) {
+          setMessage('Screenshot copied to clipboard.');
+          clearImage?.();
+          return;
+        }
+        if (res?.error) {
+          setMessage(res.error);
+          return;
+        }
+      }
       const blob = await (await fetch(imageOffer.dataUrl)).blob();
       if (navigator.clipboard?.write && typeof ClipboardItem === 'function') {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
