@@ -481,6 +481,26 @@ export default function RemoteDesktopWorkspace() {
     return internetHostFilesRef.current;
   }, [applyFileEvent]);
 
+  const cleanupMediaExtras = useCallback(() => {
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch { /* ignore */ }
+    setRecording(false);
+    setRecordingPeerActive(false);
+    setRecordingRequest(null);
+    if (voiceStreamRef.current) {
+      voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+    }
+    voiceSenderRef.current = null;
+    voiceSenderPcRef.current = null;
+    if (voiceAudioRef.current) voiceAudioRef.current.srcObject = null;
+    setVoiceActive(false);
+    setPeerVoiceActive(false);
+  }, []);
+
   const cleanupInternetHostSession = useCallback(() => {
     if (internetOwner.current) {
       api.releaseInternet(internetOwner.current);
@@ -489,6 +509,7 @@ export default function RemoteDesktopWorkspace() {
       sharing.current = false;
       setSwitching(false);
     }
+    cleanupMediaExtras();
     const conn = internetHostConnRef.current;
     internetHostConnRef.current = null;
     internetHostFilesRef.current?.abortAll('Disconnected');
@@ -501,7 +522,7 @@ export default function RemoteDesktopWorkspace() {
       setTimeout(() => conn.close(), 150);
     }
     setInternetHostViewer(null);
-  }, [api]);
+  }, [api, cleanupMediaExtras]);
 
   const cleanupInternetViewer = useCallback(() => {
     internetViewerFilesRef.current?.abortAll('Disconnected');
@@ -582,7 +603,8 @@ export default function RemoteDesktopWorkspace() {
       hostStreamRef.current.getTracks().forEach((t) => t.stop());
       hostStreamRef.current = null;
     }
-  }, []);
+    cleanupMediaExtras();
+  }, [cleanupMediaExtras]);
 
   const cleanupViewerRtc = useCallback(() => {
     if (viewerDcRef.current) {
@@ -1940,18 +1962,23 @@ export default function RemoteDesktopWorkspace() {
     || null;
 
   const renegotiateVoice = async (pc, role) => {
-    if (!pc || pc.signalingState !== 'stable') return;
+    if (!pc || pc.signalingState !== 'stable') return false;
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     const payload = { type: 'voice-offer', sdp: offer.sdp };
-    if (role === 'viewer') sendToHost(payload);
-    else sendToViewer(payload);
+    const sent = role === 'viewer' ? sendToHost(payload) : (sendToViewer(payload), true);
+    return sent !== false;
   };
 
   const handleVoiceOffer = async (msg, role) => {
     const pc = getActiveVoicePc();
     if (!pc || pc.signalingState === 'closed' || typeof msg.sdp !== 'string') return;
     try {
+      // Resolve simultaneous voice-offer glare: viewer acts as polite peer.
+      if (pc.signalingState === 'have-local-offer') {
+        if (role !== 'viewer') return;
+        await pc.setLocalDescription({ type: 'rollback' });
+      }
       await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
@@ -2001,7 +2028,16 @@ export default function RemoteDesktopWorkspace() {
       } else {
         voiceSenderRef.current = pc.addTrack(track, mic);
         voiceSenderPcRef.current = pc;
-        await renegotiateVoice(pc, role);
+        const ok = await renegotiateVoice(pc, role);
+        if (!ok) {
+          try { pc.removeTrack(voiceSenderRef.current); } catch { /* ignore */ }
+          voiceSenderRef.current = null;
+          voiceSenderPcRef.current = null;
+          mic.getTracks().forEach((t) => t.stop());
+          voiceStreamRef.current = null;
+          setViewerNotice('Voice connection is busy. Please try again in a moment.');
+          return;
+        }
       }
       setVoiceActive(true);
       if (viewerStatus === 'connected') sendToHost({ type: 'voice-state', active: true });

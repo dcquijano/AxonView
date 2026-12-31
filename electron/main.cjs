@@ -1048,7 +1048,6 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('rd:clipboard-read-image', () => {
-    if (!allowClipboard) return { error: 'Clipboard sharing is turned off by the host.' };
     try {
       const img = clipboard.readImage();
       if (!img || img.isEmpty()) return { error: 'Copy a PNG screenshot/image to your clipboard first.' };

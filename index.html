@@ -5,26 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; form-action 'self';"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; form-action 'self';"
     />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <meta name="author" content="Darius Q. Cumpio" />
     <title>AxonView Remote Desktop — Screen sharing</title>
-    <script>
-      // Set the color scheme before the first paint, including on slow starts.
-      (() => {
-        let choice;
-        try { choice = localStorage.getItem('veloxdesk.theme'); } catch {}
-        const root = document.documentElement;
-        const known = choice === 'light' || choice === 'dark' || choice === 'oled';
-        root.dataset.themeChoice = known ? choice : 'system';
-        if (choice === 'oled') root.dataset.oled = 'true';
-        root.dataset.theme = root.dataset.themeChoice === 'system'
-          ? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-          : choice === 'oled' ? 'dark' : choice;
-      })();
-    </script>
+    <script src="./theme-init.js"></script>
     <style>
       html[data-theme="dark"] { color-scheme: dark; background-color: #0b1120; }
       html[data-oled] { background-color: #000; }
