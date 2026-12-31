@@ -125,7 +125,21 @@ async function mountHost(t, mode) {
       return Peer;
     } },
     '@capacitor/core': { Capacitor: { isNativePlatform: () => false } },
-    './VideoMetrics': { useAdaptiveVideo: noop, VideoMetrics: noop },
+    './VideoMetrics': { useAdaptiveVideo: noop, VideoMetrics: noop, applyQualityToPeer: noop },
+    './SessionFeatures': {
+      AnnotationLayer: noop, ANNOTATION_COLORS: ['#ff3b5c'], ConnectionTestPanel: noop, DeviceCards: noop,
+      DisplayPicker: noop, DisplayRequestDialog: noop, FloatingToolbar: noop, GamePad: noop, PairingQr: noop,
+      QrScanner: noop, QualityBadge: noop, SessionSettings: noop, ShortcutBar: noop,
+    },
+    '../lib/pinchZoom': require('../src/lib/pinchZoom.js'),
+    '../lib/touchpad': require('../src/lib/touchpad.js'),
+    '../lib/viewerPrefs': require('../src/lib/viewerPrefs.js'),
+    '../lib/sessionSettings': require('../src/lib/sessionSettings.js'),
+    '../lib/haptics': require('../src/lib/haptics.js'),
+    '../lib/pairingLink': require('../src/lib/pairingLink.js'),
+    '../lib/keepAwake': require('../src/lib/keepAwake.js'),
+    '../lib/mobileFiles': require('../src/lib/mobileFiles.js'),
+    '../lib/deviceName': require('../src/lib/deviceName.js'),
     './SessionTools': {
       SessionHistory: noop,
       SessionHistoryContent: noop,
@@ -136,7 +150,7 @@ async function mountHost(t, mode) {
     './LanPairing': noop, './FileTransferPanel': noop, './ChatBoxPanel': noop,
     './WorkspaceControls': {
       DeviceStrip: noop, EmptyDisplay: noop, IconButton: noop, PermissionSwitch: noop,
-      UpdateNotice: noop, WorkspaceHeader: noop,
+      UpdateNotice: noop, WorkspaceHeader: noop, WorkspaceSidebar: noop,
     },
     '../data/downloads': { APP_VERSION: 'test' }, '../lib/deviceIdentity': {},
     '../lib/mobileUpdates': require('../src/lib/mobileUpdates.js'),
@@ -193,6 +207,8 @@ async function mountHost(t, mode) {
     assert.ok(host.tracks.every(track => track.readyState === 'ended'));
     assert.ok(ui.find(el => el.props.role === 'alert'), 'Host sees a sharing error');
   };
+  host.ui = ui;
+  host.render = render;
   return host;
 }
 
@@ -205,6 +221,19 @@ test('Internet viewer skips ID allocation and uses a fresh identifier on reconne
   await host.cancelViewer();
   await host.startViewer();
   assert.notEqual(first, host.peer.id);
+});
+
+test('relay settings apply to the running Internet host without re-registering its ID', async t => {
+  const host = await mountHost(t, 'Internet');
+  const original = host.peer;
+  assert.ok(!original.options.config.iceServers.some(s => String(s.urls).startsWith('turn:')));
+  host.ui.find(el => el.props.className === 'vd-link vd-relay-link').props.onClick();
+  await host.render();
+  host.ui.find(el => el.props['aria-label'] === 'TURN server URL').props.onChange({ target: { value: 'turn:relay.example.com:3478' } });
+  await host.render();
+  await host.render();
+  assert.equal(host.peer, original, 'the Internet ID stays registered');
+  assert.ok(original.options.config.iceServers.some(s => s.urls === 'turn:relay.example.com:3478'));
 });
 
 test('cancelling while the viewer module loads prevents a late connection', async t => {

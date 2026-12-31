@@ -1,7 +1,7 @@
 {
   "name": "axonview",
   "private": true,
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "AxonView Remote Desktop — remote desktop and screen sharing",
   "author": {
     "name": "Darius Q. Cumpio"
@@ -28,8 +28,10 @@
     "@capacitor/core": "^9.2.1",
     "@capacitor/ios": "^9.2.1",
     "electron-updater": "^6.8.11",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.511.0",
     "peerjs": "^1.5.5",
+    "qrcode-generator": "^1.4.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "selfsigned": "^5.5.0",
@@ -88,6 +90,13 @@
         }
       ],
       "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSCameraUsageDescription": "AxonView uses the camera only to scan a computer's pairing QR code."
+      },
       "icon": "build/icon.png",
       "artifactName": "${productName}-${version}-${arch}.${ext}"
     },

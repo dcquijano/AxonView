@@ -64,7 +64,7 @@ export const USE_CASES = [
       highlights: [
         'Select the launcher window for a view-only progress check.',
         'To interact with the launcher, share the Windows display and allow remote input.',
-        'The stream carries video only. Gamepad input and game audio are unavailable.',
+        'The stream carries video and, from a shared Windows display, optional PC audio. Gamepad input is unavailable.',
       ],
     },
   },
@@ -109,8 +109,8 @@ export const USE_CASES = [
         'Start AxonView on the host computer. Choose a Windows display and allow remote input to enable touch control.',
       highlights: [
         'Enter the host’s Internet ID and PIN on your phone, then wait for approval.',
-        'Use the keyboard toolbar for keys such as Escape and Backspace.',
-        'The mobile apps can only send files. A browser viewer can also receive files up to 512 MiB each.',
+        'Use the keyboard toolbar for keys such as Escape and Backspace, pinch to zoom, or switch to Touchpad mode.',
+        'Phones can send and receive files up to 512 MiB each. Received files go to Downloads/AxonView on Android or Files › AxonView on iPhone.',
       ],
     },
   },
@@ -162,10 +162,10 @@ export const SPEC_ROWS = [
   },
   {
     label: 'Video',
-    value: 'Adaptive WebRTC video up to 1080p at 30 fps. Actual quality depends on the connection.',
+    value: 'Adaptive WebRTC video up to 1080p at 30 fps, with an optional Low-latency mode for slow links. Optional PC audio from shared Windows displays.',
   },
   {
     label: 'File transfers',
-    value: 'Desktop LAN receivers accept up to 4 GiB per file. Internet and browser receivers accept up to 512 MiB. Mobile apps can only send.',
+    value: 'Desktop LAN receivers accept up to 4 GiB per file. Internet, browser and phone receivers accept up to 512 MiB.',
   },
 ];

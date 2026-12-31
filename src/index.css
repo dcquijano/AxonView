@@ -85,3 +85,14 @@ html[data-theme="dark"] {
     & [class*="hover:border-indigo-"]:hover { border-color: #879bff; }
   }
 }
+
+/* Dark (OLED black): the dark theme with true-black page and surfaces. */
+html[data-theme="dark"][data-oled] {
+  & body, & #root > div, & [class~="bg-[#fafbff]"], & [class~="bg-[#f8f9ff]"] { background-color: #000; }
+  & [class~="from-[#f8f9ff]"] { background-image: none; background-color: #000; }
+  & .bg-white:not(.rounded-full, body, #root > div) { background-color: #0a0a0c; }
+  & [class~="bg-[#eff3ff]"] { background-color: #111018; }
+  & .bg-slate-100 { background-color: #050506; }
+  & .border-slate-100, & .border-slate-200, & [class~="border-slate-200/80"],
+  & [class~="border-slate-200/90"] { border-color: #1f2129; }
+}

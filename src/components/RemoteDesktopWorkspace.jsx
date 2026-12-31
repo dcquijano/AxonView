@@ -8,13 +8,31 @@ import {
   Maximize2, Minimize2, Power, Cable, AlertCircle, LockKeyhole, Keyboard, Send,
   FileUp, History, MessageSquare, UserCheck, UserX, SlidersHorizontal, ArrowRight,
   ChevronDown, ScreenShare, FolderInput,
+  ZoomIn, ZoomOut, ScanLine, Gauge, Volume2, VolumeX, PenLine, MoveUpRight, Square, Eraser,
+  Hand, MousePointerClick, Coffee, Zap, Highlighter,
 } from 'lucide-react';
 import {
-  DeviceStrip, EmptyDisplay, IconButton, PermissionSwitch, UpdateNotice, WorkspaceHeader,
+  DeviceStrip, EmptyDisplay, IconButton, PermissionSwitch, UpdateNotice, WorkspaceHeader, WorkspaceSidebar,
 } from './WorkspaceControls';
 import { openSelectedSource, stopStream } from '../lib/shareSource';
 import { bindRemotePointer } from '../lib/remotePointer';
-import { useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
+import { applyQualityToPeer, useAdaptiveVideo, VideoMetrics } from './VideoMetrics';
+import {
+  AnnotationLayer, ANNOTATION_COLORS, ConnectionTestPanel, DeviceCards, DisplayPicker, DisplayRequestDialog,
+  FloatingToolbar, GamePad, PairingQr, QrScanner, QualityBadge, SessionSettings, ShortcutBar,
+} from './SessionFeatures';
+import { bindZoomGestures, NO_ZOOM, panBy, pinchStep, revealPoint, zoomAt, zoomTransform } from '../lib/pinchZoom';
+import { bindTouchpad } from '../lib/touchpad';
+import {
+  addFavorite, cleanFavorite, isFavorite, loadFavorites, loadPref, removeFavorite, renameFavorite,
+  saveFavorites, savePref, updateFavorite,
+} from '../lib/viewerPrefs';
+import { CURSOR_SIZES, loadSessionSettings, saveSessionSettings } from '../lib/sessionSettings';
+import { createHaptics } from '../lib/haptics';
+import { buildPairingLink, parsePairingLink } from '../lib/pairingLink';
+import { createKeepAwake } from '../lib/keepAwake';
+import { createNativeFileSink } from '../lib/mobileFiles';
+import { nativeDeviceName } from '../lib/deviceName';
 import SetupGuide from './SetupGuide';
 import LanPairing from './LanPairing';
 import {
@@ -74,6 +92,19 @@ function playNotificationChime() {
   }
 }
 
+const VIEWER_EXTRA_TYPES = new Set(['displays', 'display-response']);
+const RETRY_NETWORK_ERRORS = ['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'peer-unavailable'];
+
+function cleanDisplays(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 16).filter(d => d && typeof d.id === 'string' && d.id.length <= 128).map(d => ({
+    id: d.id,
+    name: String(d.name || '').slice(0, 80),
+    width: Number.isFinite(d.width) ? d.width : null,
+    height: Number.isFinite(d.height) ? d.height : null,
+  }));
+}
+
 export default function RemoteDesktopWorkspace() {
   const api = typeof window !== 'undefined' ? window.veloxDesktop : null;
   const isElectron = Boolean(api?.isElectron);
@@ -90,10 +121,14 @@ export default function RemoteDesktopWorkspace() {
   const [connectedViewer, setConnectedViewer] = useState(null);
 
   // Viewer state (Electron + Android + iOS + Web)
-  const [connectMode, setConnectMode] = useState('internet'); // 'internet' | 'lan'
-  const [remoteDeviceId, setRemoteDeviceId] = useState('');
-  const [remoteIp, setRemoteIp] = useState('');
-  const [remotePort, setRemotePort] = useState('47890');
+  // A scanned or opened pairing link (?connect=ID&lan=host:port) pre-fills the form. Never a PIN.
+  const [initialPairing] = useState(() =>
+    parsePairingLink(typeof window !== 'undefined' ? window.location?.href : ''));
+  const [connectMode, setConnectMode] = useState(() =>
+    initialPairing && !initialPairing.id && initialPairing.lanHost ? 'lan' : 'internet'); // 'internet' | 'lan'
+  const [remoteDeviceId, setRemoteDeviceId] = useState(() => (initialPairing?.id ? formatDeviceId(initialPairing.id) : ''));
+  const [remoteIp, setRemoteIp] = useState(() => initialPairing?.lanHost || '');
+  const [remotePort, setRemotePort] = useState(() => initialPairing?.lanPort || '47890');
   const [remotePin, setRemotePin] = useState('');
   const [showRelaySettings, setShowRelaySettings] = useState(false);
   const [turnConfig, setTurnConfig] = useState(() => (api ? { urls: '', username: '', credential: '' } : loadTurnConfig()));
@@ -110,6 +145,65 @@ export default function RemoteDesktopWorkspace() {
   const [textInput, setTextInput] = useState('');
   const [remoteSourceInfo, setRemoteSourceInfo] = useState({ kind: 'screen', name: '' });
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Viewer comfort features
+  const [zoom, setZoomState] = useState(NO_ZOOM);
+  const zoomRef = useRef(NO_ZOOM);
+  const stageRef = useRef(null);
+  const [inputMode, setInputMode] = useState(() => loadPref('veloxdesk.inputMode', 'direct')); // 'direct' | 'touchpad'
+  const [cursor, setCursor] = useState({ nx: 0.5, ny: 0.5 });
+  const cursorRef = useRef({ nx: 0.5, ny: 0.5 });
+  const [lowLatency, setLowLatency] = useState(() => Boolean(loadPref('veloxdesk.lowLatency', false)));
+  const [lowLatencyHint, setLowLatencyHint] = useState(false);
+  const poorSamples = useRef(0);
+  const [keepAwake, setKeepAwake] = useState(() => loadPref('veloxdesk.keepAwake', true) !== false);
+  const keepAwakeRef = useRef(null);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => Boolean(loadPref('veloxdesk.toolbarCollapsed', false)));
+  const [toolbarDock, setToolbarDock] = useState(() => (loadPref('veloxdesk.toolbarDock', 'top') === 'bottom' ? 'bottom' : 'top'));
+  const [remoteAudio, setRemoteAudio] = useState(false);
+  const [streamHasAudio, setStreamHasAudio] = useState(false);
+  const [audioMuted, setAudioMuted] = useState(true);
+  const [remoteAnnotations, setRemoteAnnotations] = useState(false);
+  const [annotating, setAnnotating] = useState(false);
+  const [annotationTool, setAnnotationTool] = useState('arrow');
+  const [annotationColor, setAnnotationColor] = useState(ANNOTATION_COLORS[0]);
+  const annotationToolRef = useRef('arrow');
+  const annotationColorRef = useRef(ANNOTATION_COLORS[0]);
+  const [remoteDisplays, setRemoteDisplays] = useState([]);
+  const [remoteDisplayCurrent, setRemoteDisplayCurrent] = useState(null);
+  const [displayPending, setDisplayPending] = useState(false);
+  const [viewerNotice, setViewerNotice] = useState('');
+  const [favorites, setFavorites] = useState(() => loadFavorites());
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [showHostQr, setShowHostQr] = useState(false);
+  const [showSpeedTest, setShowSpeedTest] = useState(false);
+  const [reconnectInfo, setReconnectInfo] = useState(null);
+
+  // Layout, pointer feel, haptics and shortcut preferences
+  const [settings, setSettingsState] = useState(() => loadSessionSettings());
+  const settingsRef = useRef(settings);
+  const [showSettings, setShowSettings] = useState(false);
+  const [liveStats, setLiveStats] = useState(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => Boolean(loadPref('veloxdesk.sidebarCollapsed', false)));
+  const matches = (query) => typeof window !== 'undefined' && Boolean(window.matchMedia?.(query)?.matches);
+  const [orientation, setOrientation] = useState(() => (matches('(orientation: portrait)') ? 'portrait' : 'landscape'));
+  const [coarsePointer, setCoarsePointer] = useState(() => isNativeMobile || matches('(pointer: coarse)'));
+  const hapticsRef = useRef(null);
+  const sectionRef = useRef(null);
+
+  // Host-side options for the new session features
+  const [shareAudio, setShareAudio] = useState(() => Boolean(loadPref('veloxdesk.shareAudio', false)));
+  const shareAudioRef = useRef(shareAudio);
+  const [allowAnnotations, setAllowAnnotations] = useState(() => loadPref('veloxdesk.allowAnnotations', true) !== false);
+  const allowAnnotationsRef = useRef(allowAnnotations);
+  const hostAudioTrackRef = useRef(null);
+  const hostQualityRef = useRef('auto');
+  const lastMetaRef = useRef(null);
+  const [displayRequest, setDisplayRequest] = useState(null);
+  const displayRequestRef = useRef(null);
+  const handleHostExtrasRef = useRef(null);
+  const onViewerExtrasRef = useRef(null);
+  const nativeSinkRef = useRef(isNativeMobile && VeloxDevice ? createNativeFileSink(VeloxDevice) : null);
 
   // Internet Host state (Electron only)
   const [internetDeviceId, setInternetDeviceId] = useState(() => isElectron ? loadOrCreateDeviceId() : '');
@@ -299,8 +393,9 @@ export default function RemoteDesktopWorkspace() {
           return true;
         },
         emit: (evt) => applyFileEvent({ ...evt, channel: 'viewer' }),
-        // Native mobile viewers can send files but cannot save incoming files.
-        canReceive: () => !isNativeMobile,
+        // Phone apps stream incoming files to native storage through VeloxDevice.
+        canReceive: () => !isNativeMobile || Boolean(nativeSinkRef.current),
+        createSink: isNativeMobile ? nativeSinkRef.current : null,
       });
     }
     return webFilesRef.current;
@@ -316,7 +411,8 @@ export default function RemoteDesktopWorkspace() {
           return true;
         },
         emit: (evt) => applyFileEvent({ ...evt, channel: 'viewer' }),
-        canReceive: () => !isNativeMobile && hostInfoRef.current?.allowFileTransfer !== false,
+        canReceive: () => (!isNativeMobile || Boolean(nativeSinkRef.current)) && hostInfoRef.current?.allowFileTransfer !== false,
+        createSink: isNativeMobile ? nativeSinkRef.current : null,
         chunkSize: INTERNET_CHUNK_SIZE,
       });
     }
@@ -498,6 +594,15 @@ export default function RemoteDesktopWorkspace() {
       try { receiver.jitterBufferTarget = 0; } catch { /* WebView default */ }
     }
     const active = () => attempt.isCurrent() && video.srcObject === stream;
+    const syncAudio = () => setStreamHasAudio(stream.getAudioTracks?.().length > 0);
+    // PeerJS and LAN emit one event per track. Attach each stream only once.
+    if (video.srcObject === stream) {
+      syncAudio();
+      return;
+    }
+    stream.addEventListener?.('addtrack', syncAudio);
+    syncAudio();
+    setAudioMuted(true);
     video.onplaying = () => {
       if (active() && video.readyState >= 2) attempt.firstFrame();
     };
@@ -548,6 +653,8 @@ export default function RemoteDesktopWorkspace() {
                 if (meta.type === 'source-meta') {
                   setRemoteSourceInfo({ kind: meta.kind, name: meta.name });
                   setRemoteAllowsControl(Boolean(meta.allowRemoteControl));
+                  setRemoteAudio(Boolean(meta.audio));
+                  setRemoteAnnotations(Boolean(meta.annotations));
                 }
               } catch {
                 // Ignore malformed metadata.
@@ -589,6 +696,8 @@ export default function RemoteDesktopWorkspace() {
         setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
       } else if (msg.type === 'clipboard') {
         onViewerMessageRef.current?.(msg);
+      } else if (VIEWER_EXTRA_TYPES.has(msg.type)) {
+        onViewerExtrasRef.current?.(msg);
       }
     },
     [attachViewerStream, cleanupViewerRtc, sendViewerSignal]
@@ -622,20 +731,36 @@ export default function RemoteDesktopWorkspace() {
     api.setActiveBounds(null);
     let next;
     try {
-      const { source, stream, track } = await openSelectedSource(sourcesRef.current, id, navigator.mediaDevices);
+      const { source, stream, track, audioTrack } = await openSelectedSource(
+        sourcesRef.current, id, navigator.mediaDevices, { audio: api?.platform === 'win32' });
       next = stream;
       if (!current()) return;
+      if (audioTrack) audioTrack.enabled = shareAudioRef.current;
       track.onended = () => {
         if (current()) stopSharing('Sharing stopped. Choose another source before reconnecting.');
       };
       const metadata = {
         type: 'source-meta', kind: source.kind, name: source.name,
         allowRemoteControl: Boolean(source.kind === 'screen' && source.bounds && hostInfoRef.current?.allowRemoteControl),
+        audio: Boolean(audioTrack && shareAudioRef.current),
+        annotations: Boolean(source.kind === 'screen' && source.bounds && allowAnnotationsRef.current),
+      };
+      // Viewers may ask to switch to another display. Only full displays are listed.
+      const displays = {
+        type: 'displays',
+        current: source.kind === 'screen' ? source.id : null,
+        list: sourcesRef.current.filter(s => s.kind === 'screen').map(s => ({
+          id: s.id, name: s.name, width: s.bounds?.width ?? null, height: s.bounds?.height ?? null,
+        })),
       };
       const announce = () => {
-        if (internet && conn.open) conn.send(metadata);
+        if (internet && conn.open) {
+          conn.send(metadata);
+          conn.send(displays);
+        }
         if (!internet && hostDcRef.current?.readyState === 'open')
           hostDcRef.current.send(JSON.stringify(metadata));
+        if (!internet) api.hostSendSignal(displays);
       };
       if (replace) {
         const pc = internet ? internetHostCallRef.current?.peerConnection : hostPcRef.current;
@@ -643,6 +768,11 @@ export default function RemoteDesktopWorkspace() {
         if (!sender) throw new Error('No active video sender');
         await sender.replaceTrack(track);
         if (!current()) return;
+        // Keep PC audio flowing from the newly selected display when possible.
+        const audioSender = pc.getTransceivers?.().find(t => t.receiver?.track?.kind === 'audio')?.sender
+          || pc.getSenders().find(s => s.track?.kind === 'audio');
+        if (audioSender) await audioSender.replaceTrack(audioTrack || null).catch(() => {});
+        else audioTrack?.stop();
         stopStream(streamRef.current);
       } else if (internet) {
         const call = peer.call(conn.peer, stream, {
@@ -664,6 +794,7 @@ export default function RemoteDesktopWorkspace() {
           try { api.injectInput(JSON.parse(event.data)); } catch { /* Ignore invalid input */ }
         };
         pc.addTrack(track, stream);
+        if (audioTrack) pc.addTrack(audioTrack, stream);
         pc.onicecandidate = ({ candidate }) => {
           if (candidate && hostPcRef.current === pc)
             api.hostSendSignal({ type: 'ice-candidate', candidate: candidate.toJSON() });
@@ -676,6 +807,8 @@ export default function RemoteDesktopWorkspace() {
       }
       if (track.readyState === 'ended') throw new Error('Capture ended');
       streamRef.current = stream;
+      hostAudioTrackRef.current = audioTrack && audioTrack.readyState !== 'ended' ? audioTrack : null;
+      lastMetaRef.current = metadata;
       next = null;
       selectedSourceIdRef.current = id;
       setSelectedSourceId(id);
@@ -891,6 +1024,7 @@ export default function RemoteDesktopWorkspace() {
         }
 
         if (!authenticated || internetHostConnRef.current !== conn || internetOwner.current !== owner) return;
+        if (handleHostExtrasRef.current?.(msg)) return;
         if (msg.type === 'clipboard' && typeof msg.text === 'string' && msg.text.length <= 8192) {
           setClipboardOffer({ channel: 'host', text: msg.text });
           return;
@@ -963,6 +1097,16 @@ export default function RemoteDesktopWorkspace() {
     shareSource,
   ]);
 
+  // Electron loads encrypted relay settings after the host has registered its
+  // Internet ID, and users can edit them at any time. PeerJS reads
+  // options.config for every new connection, so update it in place instead of
+  // re-registering the ID (which would drop a live session).
+  useEffect(() => {
+    const peer = internetHostPeerRef.current;
+    if (!peer?.options || peer.destroyed) return;
+    peer.options.config = { ...(peer.options.config || {}), iceServers: buildIceServers(turnConfig) };
+  }, [turnConfig, HostPeer, internetDeviceId]);
+
   // Electron IPC listeners
   useEffect(() => {
     if (!api) return undefined;
@@ -991,6 +1135,7 @@ export default function RemoteDesktopWorkspace() {
         setClipboardOffer({ channel: 'host', text: msg.text });
         return;
       }
+      if (handleHostExtrasRef.current?.(msg)) return;
       const pc = hostPcRef.current;
       if (!pc) return;
       if (msg.type === 'answer') {
@@ -1120,15 +1265,17 @@ export default function RemoteDesktopWorkspace() {
     setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
     setLinkReady(true);
     onViewerMessageRef.current?.({ ...msg, type: 'auth-ok' });
+    if (lowLatency) sendToHost({ type: 'quality', mode: 'low' });
   };
 
   const viewerAuth = () => ({
     type: 'auth',
     pin: remotePin.trim(),
     viewerName: isNativeMobile
-      ? (Capacitor.getPlatform() === 'ios' ? 'iOS Device' : 'Android Phone')
+      ? nativeDeviceName(Capacitor.getPlatform())
       : api ? hostInfoRef.current?.hostname || 'Desktop PC' : 'Web Browser',
-    fileReceiveLimit: isNativeMobile ? 0 : MAX_RECEIVE_BYTES,
+    // Phone apps save incoming files through native storage (up to 512 MiB each).
+    fileReceiveLimit: isNativeMobile && !nativeSinkRef.current ? 0 : MAX_RECEIVE_BYTES,
   });
 
   // Browser LAN and PeerJS use the same approval, file and chat protocol.
@@ -1145,6 +1292,8 @@ export default function RemoteDesktopWorkspace() {
     } else if (msg.type === 'source-meta') {
       setRemoteSourceInfo({ kind: msg.kind || 'screen', name: msg.name || 'Remote Screen' });
       setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
+      setRemoteAudio(Boolean(msg.audio));
+      setRemoteAnnotations(Boolean(msg.annotations));
     } else if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
       const files = connectMode === 'internet' ? getInternetViewerFiles() : getWebFiles();
       files.handleMessage(msg);
@@ -1159,7 +1308,8 @@ export default function RemoteDesktopWorkspace() {
         channel: 'viewer',
         self: false,
       });
-    } else if (connectMode === 'lan' || msg.type === 'clipboard' || msg.type === 'host-control-state') {
+    } else if (connectMode === 'lan' || msg.type === 'clipboard' || msg.type === 'host-control-state' ||
+        VIEWER_EXTRA_TYPES.has(msg.type)) {
       return handleIncomingViewerSignal(attempt, msg);
     }
   };
@@ -1187,7 +1337,7 @@ export default function RemoteDesktopWorkspace() {
     };
     ws.onerror = () => {
       // Browsers report close after error. Only an abnormal close can trigger a retry.
-      if (!attempt.playing) attempt.fail('Could not open a secure LAN connection. Check the address and certificate.');
+      if (!attempt.playing) attempt.fail('Could not open a secure LAN connection. Check the address and certificate.', attempt.isRetry);
     };
     ws.onclose = (event) => attempt.fail('Connection to the host closed.', event?.code === 1006);
   };
@@ -1211,7 +1361,9 @@ export default function RemoteDesktopWorkspace() {
       if (attempt.playing && ['network', 'disconnected', 'socket-closed', 'socket-error'].includes(err?.type)) return;
       attempt.fail(err?.type === 'peer-unavailable'
         ? 'That PC is offline or the Internet ID is incorrect.'
-        : err?.message || 'Internet signaling failed. Check your connection.');
+        : err?.message || 'Internet signaling failed. Check your connection.',
+      // While reconnecting after a network switch, keep retrying transient errors.
+      attempt.isRetry && RETRY_NETWORK_ERRORS.includes(err?.type));
     });
 
     peer.on('call', (call) => {
@@ -1289,9 +1441,15 @@ export default function RemoteDesktopWorkspace() {
     }
     setViewerStatus('connecting');
     setReconnecting(false);
+    setReconnectInfo(null);
     // Reuse the original target during a retry even if the form has been edited.
     const session = createViewerSession({
       open: openViewer,
+      // Smart reconnection: up to three fresh attempts after a network switch.
+      // Each attempt authenticates again and waits for host approval.
+      maxRetries: 3,
+      retryDelay: (n) => [1500, 3000, 6000][n - 1] || 6000,
+      isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
       close: () => {
         setRemoteFileReceiveLimit(undefined);
         if (connectMode === 'internet') cleanupInternetViewer();
@@ -1300,18 +1458,31 @@ export default function RemoteDesktopWorkspace() {
         cleanupViewerRtc();
         setLinkReady(false);
         setWaitingHostName('');
+        setRemoteDisplays([]);
+        setRemoteDisplayCurrent(null);
+        setDisplayPending(false);
+        setAnnotating(false);
+        setRemoteAudio(false);
+        setStreamHasAudio(false);
+        setAudioMuted(true);
+        setRemoteAnnotations(false);
+        zoomRef.current = NO_ZOOM;
+        setZoomState(NO_ZOOM);
       },
       onConnected: () => {
         setReconnecting(false);
+        setReconnectInfo(null);
         setViewerStatus('connected');
       },
-      onRetry: () => {
+      onRetry: (attemptNumber, max) => {
         setReconnecting(true);
+        setReconnectInfo({ attempt: attemptNumber, max });
         setViewerStatus('connecting');
       },
       onFailure: (reason) => {
         viewerSessionRef.current = null;
         setReconnecting(false);
+        setReconnectInfo(null);
         setViewerStatus('error');
         setViewerError(reason);
       },
@@ -1324,6 +1495,7 @@ export default function RemoteDesktopWorkspace() {
     viewerSessionRef.current?.stop();
     viewerSessionRef.current = null;
     setReconnecting(false);
+    setReconnectInfo(null);
     setViewerStatus('idle');
     setViewerError('');
   };
@@ -1356,6 +1528,11 @@ export default function RemoteDesktopWorkspace() {
     ) {
       return;
     }
+    // Confirm phone taps and clicks with a short haptic pulse.
+    if (evt.kind === 'mousedown' && settingsRef.current.haptics && coarsePointer) {
+      hapticsRef.current ??= createHaptics({ native: isNativeMobile ? VeloxDevice : null });
+      hapticsRef.current.tap(evt.button === 2 ? 'medium' : 'light');
+    }
     if (viewerTransportRef.current === 'internet') {
       if (internetViewerConnRef.current?.open) {
         internetViewerFilesRef.current?.prioritizeInput();
@@ -1370,12 +1547,173 @@ export default function RemoteDesktopWorkspace() {
     }
   };
 
+  // ---- Viewer comfort helpers: zoom, touchpad cursor, extras channel ----
+  const updateZoom = (compute) => {
+    const box = stageRef.current?.getBoundingClientRect?.();
+    if (!box || !box.width) return;
+    const next = compute(zoomRef.current, box);
+    if (next === zoomRef.current) return;
+    zoomRef.current = next;
+    setZoomState(next);
+  };
+  const applyPinch = (step) => updateZoom((z, box) => pinchStep(z, step, box));
+  const zoomBy = (factor) => updateZoom((z, box) => zoomAt(z, factor, box.width / 2, box.height / 2, box.width, box.height));
+  const resetZoom = () => updateZoom(() => NO_ZOOM);
+
+  // Position of a normalized remote point inside the unzoomed stage.
+  const stagePoint = (point, box) => {
+    const video = remoteVideoRef.current;
+    if (!video?.videoWidth || !box?.width) return null;
+    const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
+    const fw = video.videoWidth * scale;
+    const fh = video.videoHeight * scale;
+    return { x: (box.width - fw) / 2 + point.nx * fw, y: (box.height - fh) / 2 + point.ny * fh };
+  };
+  const moveTouchpadCursor = (next) => {
+    cursorRef.current = next;
+    setCursor(next);
+    updateZoom((z, box) => {
+      const p = stagePoint(next, box);
+      return p ? revealPoint(z, p.x, p.y, box.width, box.height) : z;
+    });
+  };
+
+  // Session extras (quality, displays, annotations) use the same authenticated
+  // channel as chat: PeerJS data for Internet ID, the WSS socket for LAN.
+  const sendToHost = (msg) => {
+    if (viewerTransportRef.current === 'internet') {
+      const conn = internetViewerConnRef.current;
+      if (!conn?.open) return false;
+      conn.send(msg);
+      return true;
+    }
+    sendViewerSignal(msg);
+    return true;
+  };
+  const sendToViewer = (msg) => {
+    if (internetOwner.current) {
+      const conn = internetHostConnRef.current;
+      if (conn?.open) conn.send(msg);
+    } else {
+      api?.hostSendSignal(msg);
+    }
+  };
+  const resendSourceMeta = (patch) => {
+    if (!lastMetaRef.current || !sharing.current) return;
+    const meta = { ...lastMetaRef.current, ...patch };
+    lastMetaRef.current = meta;
+    if (internetOwner.current) {
+      if (internetHostConnRef.current?.open) internetHostConnRef.current.send(meta);
+    } else if (hostDcRef.current?.readyState === 'open') {
+      hostDcRef.current.send(JSON.stringify(meta));
+    }
+  };
+
+  handleHostExtrasRef.current = (msg) => {
+    switch (msg?.type) {
+      case 'quality': {
+        const mode = msg.mode === 'low' ? 'low' : 'auto';
+        hostQualityRef.current = mode;
+        applyQualityToPeer(hostPcRef.current || internetHostCallRef.current?.peerConnection, mode);
+        return true;
+      }
+      case 'display-request': {
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        const target = sourcesRef.current.find(s => s.id === id && s.kind === 'screen');
+        if (!target || !sharing.current) {
+          sendToViewer({ type: 'display-response', ok: false, reason: 'That display is not available.' });
+        } else if (id === selectedSourceIdRef.current) {
+          sendToViewer({ type: 'display-response', ok: true, id });
+        } else if (displayRequestRef.current) {
+          sendToViewer({ type: 'display-response', ok: false, reason: 'Another display request is waiting for the host.' });
+        } else {
+          const viewer = (connectedViewer || internetHostViewer)?.name || 'The viewer';
+          const request = { id, name: target.name, viewer, expiresAt: Date.now() + 30000 };
+          displayRequestRef.current = request;
+          setDisplayRequest(request);
+          playNotificationChime();
+          api?.notify?.('Display request', `${viewer} asks to see ${target.name}.`);
+        }
+        return true;
+      }
+      case 'annotation':
+        if (allowAnnotationsRef.current && sharing.current) api?.annotate?.(msg.shape);
+        return true;
+      case 'annotation-clear':
+        api?.clearAnnotations?.();
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const respondDisplayRequest = (accepted) => {
+    const request = displayRequestRef.current;
+    displayRequestRef.current = null;
+    setDisplayRequest(null);
+    if (!request) return;
+    if (!accepted || !sharing.current || switching) {
+      sendToViewer({ type: 'display-response', ok: false, reason: accepted ? 'The host could not switch displays.' : 'The host declined the request.' });
+      return;
+    }
+    sendToViewer({ type: 'display-response', ok: true, id: request.id });
+    setSourceKind('screen');
+    shareSource(request.id, { replace: true, conn: internetHostConnRef.current });
+  };
+
+  onViewerExtrasRef.current = (msg) => {
+    if (msg.type === 'displays') {
+      setRemoteDisplays(cleanDisplays(msg.list));
+      setRemoteDisplayCurrent(typeof msg.current === 'string' ? msg.current : null);
+    } else if (msg.type === 'display-response') {
+      setDisplayPending(false);
+      if (!msg.ok) setViewerNotice(String(msg.reason || 'The host declined the display request.').slice(0, 160));
+    }
+  };
+
+  const requestDisplay = (id) => {
+    if (sendToHost({ type: 'display-request', id })) {
+      setDisplayPending(true);
+      setViewerNotice('Waiting for the host to approve the display switch…');
+    }
+  };
+
+  const toggleLowLatency = (next = !lowLatency) => {
+    setLowLatency(next);
+    setLowLatencyHint(false);
+    savePref('veloxdesk.lowLatency', next);
+    if (viewerStatus === 'connected' || linkReady) sendToHost({ type: 'quality', mode: next ? 'low' : 'auto' });
+  };
+
+  const toggleAudio = () => {
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    video.muted = !video.muted;
+    if (!video.muted) video.play?.().catch(() => {});
+    setAudioMuted(video.muted);
+  };
+
+  // Stable callback for the drawing layer.
+  const annotationSend = useRef(null);
+  annotationSend.current = (shape) => sendToHost({ type: 'annotation', shape });
+  const onAnnotationShape = useCallback((shape) => annotationSend.current?.(shape), []);
+
   useEffect(() => {
     setTouchButton(0);
     const video = remoteVideoRef.current;
-    if (!video || viewerStatus !== 'connected' || !controlActive ||
-        !remoteAllowsControl || remoteSourceInfo.kind !== 'screen') return;
-    return bindRemotePointer(video, {
+    if (!video || viewerStatus !== 'connected' || annotating) return undefined;
+    const controlling = controlActive && remoteAllowsControl && remoteSourceInfo.kind === 'screen';
+    if (!controlling) {
+      // View only: pinch and drag still zoom and pan the local picture.
+      return bindZoomGestures(video, {
+        onPinch: applyPinch,
+        onPan: (dx, dy) => updateZoom((z, box) => panBy(z, dx, dy, box.width, box.height)),
+        onWheelZoom: (factor, x, y) => updateZoom((z, box) =>
+          zoomAt(z, factor, x - box.left, y - box.top, box.width, box.height)),
+        isZoomed: () => zoomRef.current.scale > 1,
+      });
+    }
+    const shared = {
       send: sendControlEvent,
       isCongested: () => {
         const conn = internetViewerConnRef.current;
@@ -1385,10 +1723,123 @@ export default function RemoteDesktopWorkspace() {
       focus: () => viewportBoxRef.current?.focus({ preventScroll: true }),
       getMode: () => touchMode.current,
       resetMode: () => { touchMode.current = 0; setTouchButton(0); },
-    });
+      onPinch: applyPinch,
+      scrollSpeed: () => settingsRef.current.scrollSpeed,
+    };
+    if (inputMode === 'touchpad') {
+      return bindTouchpad(video, {
+        ...shared, getCursor: () => cursorRef.current, setCursor: moveTouchpadCursor,
+        speed: () => settingsRef.current.pointerSpeed,
+      });
+    }
+    return bindRemotePointer(video, shared);
     // Transport and video references are read when the event is dispatched.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewerStatus, controlActive, remoteAllowsControl, remoteSourceInfo.kind, remoteSourceInfo.name]);
+  }, [viewerStatus, controlActive, remoteAllowsControl, remoteSourceInfo.kind, remoteSourceInfo.name, inputMode, annotating]);
+
+  // A new source or a resized stage starts at 100%.
+  useEffect(() => {
+    zoomRef.current = NO_ZOOM;
+    setZoomState(NO_ZOOM);
+  }, [remoteSourceInfo.name, isFullscreen]);
+
+  // Keep the phone awake while a session is live.
+  useEffect(() => {
+    const want = keepAwake && viewerStatus === 'connected';
+    if (!want && !keepAwakeRef.current) return;
+    keepAwakeRef.current ??= createKeepAwake({ native: isNativeMobile ? VeloxDevice : null });
+    keepAwakeRef.current.set(want);
+  }, [keepAwake, viewerStatus, isNativeMobile]);
+  useEffect(() => () => { keepAwakeRef.current?.set(false); }, []);
+
+  // Smart reconnection: react to Wi-Fi / mobile data switches immediately.
+  useEffect(() => {
+    if (!viewerBusy) return undefined;
+    const changed = () => viewerSessionRef.current?.networkChanged();
+    const connection = typeof navigator !== 'undefined' ? navigator.connection : null;
+    window?.addEventListener?.('online', changed);
+    connection?.addEventListener?.('change', changed);
+    return () => {
+      window?.removeEventListener?.('online', changed);
+      connection?.removeEventListener?.('change', changed);
+    };
+  }, [viewerBusy]);
+
+  // Remove a pairing link from the address bar after reading it.
+  useEffect(() => {
+    if (!initialPairing) return;
+    try { window.history?.replaceState?.(null, '', window.location.pathname + window.location.hash); } catch { /* Ignore */ }
+  }, [initialPairing]);
+
+  useEffect(() => {
+    if (!viewerNotice) return undefined;
+    const timer = setTimeout(() => setViewerNotice(''), 6000);
+    return () => clearTimeout(timer);
+  }, [viewerNotice]);
+
+  useEffect(() => {
+    if (!displayPending) return undefined;
+    const timer = setTimeout(() => setDisplayPending(false), 35000);
+    return () => clearTimeout(timer);
+  }, [displayPending]);
+
+  useEffect(() => {
+    if (viewerStatus !== 'connected') {
+      poorSamples.current = 0;
+      setLowLatencyHint(false);
+    }
+  }, [viewerStatus]);
+
+  useEffect(() => { shareAudioRef.current = shareAudio; }, [shareAudio]);
+  useEffect(() => { allowAnnotationsRef.current = allowAnnotations; }, [allowAnnotations]);
+  useEffect(() => { annotationToolRef.current = annotationTool; }, [annotationTool]);
+  useEffect(() => { annotationColorRef.current = annotationColor; }, [annotationColor]);
+
+  const updateSettings = (next) => {
+    const previous = settingsRef.current;
+    settingsRef.current = next;
+    setSettingsState(next);
+    saveSessionSettings(next);
+    // Gaming favors direct touch, a responsive stream and an unobtrusive overlay.
+    if (next.layout === 'gaming' && previous.layout !== 'gaming') {
+      setInputMode('direct');
+      savePref('veloxdesk.inputMode', 'direct');
+      setToolbarCollapsed(true);
+      if (!lowLatency) toggleLowLatency(true);
+    }
+  };
+
+  // Automatic portrait / landscape layouts and touch detection.
+  useEffect(() => {
+    const portrait = window?.matchMedia?.('(orientation: portrait)');
+    const coarse = window?.matchMedia?.('(pointer: coarse)');
+    if (!portrait) return undefined;
+    const sync = () => {
+      setOrientation(portrait.matches ? 'portrait' : 'landscape');
+      setCoarsePointer(isNativeMobile || Boolean(coarse?.matches));
+    };
+    sync();
+    portrait.addEventListener?.('change', sync);
+    coarse?.addEventListener?.('change', sync);
+    return () => {
+      portrait.removeEventListener?.('change', sync);
+      coarse?.removeEventListener?.('change', sync);
+    };
+  }, [isNativeMobile]);
+
+  useEffect(() => { if (viewerStatus !== 'connected') setLiveStats(null); }, [viewerStatus]);
+
+  const navigateTo = (target) => {
+    const root = sectionRef.current;
+    const selector = { remote: '.vd-viewer', share: '.vd-host-tools', devices: '#vd-saved-devices' }[target];
+    const el = selector && root?.querySelector(selector);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (target === 'remote' && viewerStatus !== 'connected') {
+      setTimeout(() => document.getElementById(connectMode === 'lan' ? 'rd-ip' : 'rd-device-id')?.focus({ preventScroll: true }), 250);
+    }
+  };
+
+  const sendGameKey = (key, down) => sendControlEvent({ kind: down ? 'keydown' : 'keyup', code: key.code, keyCode: key.keyCode });
 
   const isEditableTarget = (target) => {
     if (!target || typeof target.tagName !== 'string') return false;
@@ -1494,7 +1945,102 @@ export default function RemoteDesktopWorkspace() {
     }
   }, [viewerBusy, isFullscreen]);
   const activeHostViewer = connectedViewer || internetHostViewer;
-  useAdaptiveVideo(() => hostPcRef.current || internetHostCallRef.current?.peerConnection, Boolean(activeHostViewer));
+  useAdaptiveVideo(() => hostPcRef.current || internetHostCallRef.current?.peerConnection, Boolean(activeHostViewer),
+    () => hostQualityRef.current);
+
+  // Reset per-session host options and expire unanswered display requests.
+  useEffect(() => {
+    if (activeHostViewer) return undefined;
+    hostQualityRef.current = 'auto';
+    lastMetaRef.current = null;
+    hostAudioTrackRef.current = null;
+    displayRequestRef.current = null;
+    setDisplayRequest(null);
+    return undefined;
+  }, [activeHostViewer]);
+  useEffect(() => {
+    if (!displayRequest) return undefined;
+    const timer = setTimeout(() => respondDisplayRequest(false), Math.max(0, displayRequest.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayRequest]);
+
+  const toggleShareAudio = (next) => {
+    setShareAudio(next);
+    shareAudioRef.current = next;
+    savePref('veloxdesk.shareAudio', next);
+    if (hostAudioTrackRef.current) hostAudioTrackRef.current.enabled = next;
+    resendSourceMeta({ audio: Boolean(hostAudioTrackRef.current && next) });
+  };
+  const toggleAllowAnnotations = (next) => {
+    setAllowAnnotations(next);
+    allowAnnotationsRef.current = next;
+    savePref('veloxdesk.allowAnnotations', next);
+    if (!next) api?.clearAnnotations?.();
+    const source = sourcesRef.current.find(s => s.id === selectedSourceIdRef.current);
+    resendSourceMeta({ annotations: Boolean(next && source?.kind === 'screen' && source.bounds) });
+  };
+
+  // Saved computers (no PINs).
+  const currentFavorite = connectMode === 'internet'
+    ? { kind: 'internet', id: remoteDeviceId.replace(/\D/g, ''), name: remoteHostName }
+    : { kind: 'lan', host: remoteIp.trim(), port: Number(remotePort), name: remoteHostName };
+  const currentIsFavorite = isFavorite(favorites, currentFavorite);
+  const updateFavorites = (next) => {
+    setFavorites(next);
+    saveFavorites(next);
+  };
+  const toggleFavorite = () => {
+    updateFavorites(currentIsFavorite
+      ? removeFavorite(favorites, currentFavorite)
+      : addFavorite(favorites, { ...currentFavorite, name: viewerStatus === 'connected' ? remoteHostName : '' }));
+  };
+  const pickFavorite = (entry) => {
+    setConnectMode(entry.kind);
+    setViewerError('');
+    if (entry.kind === 'internet') setRemoteDeviceId(formatDeviceId(entry.id));
+    else {
+      setRemoteIp(entry.host);
+      setRemotePort(String(entry.port));
+    }
+    setRemotePin('');
+    requestAnimationFrame?.(() => document.getElementById?.('rd-pin')?.focus());
+  };
+  useEffect(() => {
+    // Name a saved computer after its host name the first time it connects.
+    if (viewerStatus !== 'connected' || !remoteHostName) return;
+    const entry = favorites.find(f => cleanFavorite(currentFavorite) &&
+      isFavorite([f], currentFavorite) && !f.name);
+    if (entry) updateFavorites(renameFavorite(favorites, entry, remoteHostName));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewerStatus, remoteHostName]);
+
+  const applyPairing = (parsed) => {
+    setShowQrScanner(false);
+    setViewerError('');
+    if (parsed.id) {
+      setConnectMode('internet');
+      setRemoteDeviceId(formatDeviceId(parsed.id));
+    } else if (parsed.lanHost) {
+      setConnectMode('lan');
+      setRemoteIp(parsed.lanHost);
+      setRemotePort(parsed.lanPort || '47890');
+    }
+    if (parsed.id && parsed.lanHost) {
+      setRemoteIp(parsed.lanHost);
+      setRemotePort(parsed.lanPort || '47890');
+    }
+    setRemotePin('');
+    setTimeout(() => document.getElementById?.('rd-pin')?.focus(), 80);
+  };
+
+  const onVideoSample = (sample) => {
+    setLiveStats(sample || null);
+    if (!sample || lowLatency) return;
+    const poor = sample.loss >= 0.05 || sample.rttMs >= 350 || (Number.isFinite(sample.bitrate) && sample.bitrate > 0 && sample.bitrate < 300000);
+    poorSamples.current = poor ? poorSamples.current + 1 : 0;
+    if (poorSamples.current >= 3) setLowLatencyHint(true);
+  };
   const hostUsesInternet = !connectedViewer && Boolean(internetHostViewer);
   const sessionHistory = useSessionHistory({
     hostName: viewerStatus === 'connected' ? remoteHostName : '',
@@ -1601,7 +2147,7 @@ export default function RemoteDesktopWorkspace() {
         : `c${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
     const timestamp = Date.now();
     const senderName = isNativeMobile
-      ? 'Android Phone'
+      ? nativeDeviceName(Capacitor.getPlatform())
       : api
       ? hostInfo?.hostname || 'AxonView PC'
       : 'Web Browser';
@@ -1662,7 +2208,12 @@ export default function RemoteDesktopWorkspace() {
   }, [setupAvailable, openToolModal]);
 
   return (
-    <section className={`vd-workspace ${native ? 'vd-native' : 'vd-web'}`}>
+    <section ref={sectionRef}
+      className={`vd-workspace ${native ? 'vd-native' : 'vd-web'}${viewerStatus === 'connected' ? ' vd-session-live' : ''}`}
+      data-layout={settings.layout} data-orientation={orientation}
+      data-touch={coarsePointer ? 'true' : 'false'}
+      data-quality-badge={settings.qualityBadge ? 'true' : 'false'}
+      style={{ '--vd-cursor-size': `${CURSOR_SIZES[settings.cursorSize]}px` }}>
       <WorkspaceHeader
         native={native}
         setupAvailable={setupAvailable}
@@ -1673,6 +2224,13 @@ export default function RemoteDesktopWorkspace() {
         hideUpdates={isNativeMobile && viewerBusy}
         onCheck={handleCheckUpdates}
       />
+      <div className={native ? 'vd-body vd-has-sidebar' : 'vd-body'}>
+      {native && (
+        <WorkspaceSidebar collapsed={sidebarCollapsed} host={isElectron}
+          onToggle={() => setSidebarCollapsed(v => { savePref('veloxdesk.sidebarCollapsed', !v); return !v; })}
+          transfers={activeTransferCount} unread={unreadChatCount} setupAvailable={setupAvailable}
+          onNavigate={navigateTo} openTool={setOpenToolModal} onSettings={() => setShowSettings(true)} />
+      )}
       <div className="vd-wrap vd-content">
         {setupAvailable && (
           <SetupGuide host={isElectron} mobile={isNativeMobile}
@@ -1693,6 +2251,7 @@ export default function RemoteDesktopWorkspace() {
           <DeviceStrip info={hostInfo} setInfo={setHostInfo} api={api}
             deviceId={formatDeviceId(internetDeviceId)} status={internetHostStatus}
             sharing={Boolean(internetHostViewer || incomingRequest?.source === 'internet')}
+            onShowQr={() => setShowHostQr(true)}
             newId={() => {
               const fresh = generateNineDigitId();
               saveDeviceId(fresh);
@@ -1785,14 +2344,23 @@ export default function RemoteDesktopWorkspace() {
               )}
               {connectMode === 'internet' && (
                 <div>
-                  <button type="button" className="vd-link vd-relay-link"
-                    aria-expanded={showRelaySettings} onClick={() => setShowRelaySettings(v => !v)}>
-                    <SlidersHorizontal /> Relay settings <ChevronDown />
-                  </button>
+                  <div className="vd-connect-links">
+                    <button type="button" className="vd-link vd-relay-link"
+                      aria-expanded={showRelaySettings} onClick={() => setShowRelaySettings(v => !v)}>
+                      <SlidersHorizontal /> Relay settings <ChevronDown />
+                    </button>
+                    <button type="button" className="vd-link" disabled={viewerBusy} onClick={() => setShowQrScanner(true)}>
+                      <ScanLine /> Scan QR
+                    </button>
+                    <button type="button" className="vd-link" disabled={viewerBusy} onClick={() => setShowSpeedTest(true)}>
+                      <Gauge /> Test connection
+                    </button>
+                  </div>
                   {showRelaySettings && (
                     <div className="vd-relay">
                       <p className="vd-tip">
-                        Use a TURN relay if your network blocks direct connections.{' '}
+                        Use a TURN relay if your network blocks direct connections. Changes apply to the next
+                        connection right away, including incoming connections to this PC.{' '}
                         {api
                           ? turnEncrypted
                             ? 'Credentials are encrypted with your OS keychain.'
@@ -1825,6 +2393,11 @@ export default function RemoteDesktopWorkspace() {
                 </div>
               )}
               {viewerError && <div className="vd-notice" role="alert"><AlertCircle />{viewerError}</div>}
+              <DeviceCards favorites={favorites} mode={connectMode} disabled={viewerBusy}
+                saved={currentIsFavorite} canSave={Boolean(cleanFavorite(currentFavorite))}
+                onToggleSave={toggleFavorite} onPick={pickFavorite}
+                onUpdate={(entry, patch) => updateFavorites(updateFavorite(favorites, entry, patch))}
+                onRemove={entry => updateFavorites(removeFavorite(favorites, entry))} />
             </div>
 
             {/* Keep the video element mounted while negotiating the stream. */}
@@ -1849,39 +2422,9 @@ export default function RemoteDesktopWorkspace() {
                     </span>
                   )}
                   {viewerStatus === 'connected' && (
-                    <>
-                      <button type="button" disabled={!canSendInput} aria-pressed={canSendInput && controlActive}
-                        onClick={() => {
-                          if (controlActive) sendControlEvent({ kind: 'release-all' });
-                          setControlActive(!controlActive);
-                        }}>
-                        <MousePointer2 />
-                        {remoteSourceInfo.kind !== 'screen' ? 'View only' : !remoteAllowsControl
-                          ? 'Host locked' : controlActive ? 'Control on' : 'Paused'}
-                      </button>
-                      {canSendInput && controlActive && (
-                        <>
-                          <button type="button" aria-pressed={touchButton === 2}
-                            onClick={() => setTouchButton(b => b === 2 ? 0 : 2)}
-                            title="Use a right-click on the next tap">Right-click</button>
-                          <button type="button" aria-pressed={touchButton === 1}
-                            onClick={() => setTouchButton(b => b === 1 ? 0 : 1)}
-                            title="Use a middle-click on the next tap">Middle</button>
-                          <button type="button" aria-pressed={touchButton === 'double'}
-                            onClick={() => setTouchButton(b => b === 'double' ? 0 : 'double')}
-                            title="Double-click on the next tap">
-                            {touchButton === 'double' ? 'Tap target' : '2× Click'}
-                          </button>
-                          <button type="button" aria-expanded={showVirtualKeyboard} aria-pressed={showVirtualKeyboard}
-                            onClick={() => setShowVirtualKeyboard(v => !v)}>
-                            <Keyboard /> Keys
-                          </button>
-                        </>
-                      )}
-                      <button className="vd-end" type="button" onClick={handleDisconnectRemote}>
-                        <Power /> End session
-                      </button>
-                    </>
+                    <button className="vd-end" type="button" onClick={handleDisconnectRemote}>
+                      <Power /> End session
+                    </button>
                   )}
                   {(viewerStatus === 'connected' || isFullscreen) && document.fullscreenEnabled && (
                     <IconButton label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} onClick={toggleFullscreen}>
@@ -1891,30 +2434,173 @@ export default function RemoteDesktopWorkspace() {
                 </div>
               </div>
 
-              <div className="vd-stage">
+              <div className="vd-stage" ref={stageRef}>
                 <video
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
                   draggable={false}
                   onContextMenu={(e) => e.preventDefault()}
+                  style={zoom.scale > 1 ? { transform: zoomTransform(zoom), transformOrigin: '0 0' } : undefined}
                   className={`w-full h-full object-contain touch-none ${
                     viewerStatus === 'connected' ? 'block' : 'hidden'
                   } ${
                     controlActive && remoteAllowsControl && remoteSourceInfo.kind === 'screen'
-                      ? 'cursor-crosshair'
-                      : 'cursor-default'
+                      ? inputMode === 'touchpad' ? 'cursor-none' : 'cursor-crosshair'
+                      : zoom.scale > 1 ? 'cursor-grab' : 'cursor-default'
                   }`}
                 />
 
+                {viewerStatus === 'connected' && inputMode === 'touchpad' && canSendInput && controlActive && !annotating && (() => {
+                  const box = stageRef.current?.getBoundingClientRect?.();
+                  const p = box && stagePoint(cursor, box);
+                  if (!p) return null;
+                  return (
+                    <span className="vd-cursor" aria-hidden="true"
+                      style={{ left: zoom.x + p.x * zoom.scale, top: zoom.y + p.y * zoom.scale }}>
+                      <MousePointer2 />
+                    </span>
+                  );
+                })()}
+
+                {viewerStatus === 'connected' && annotating && (
+                  <AnnotationLayer videoRef={remoteVideoRef} tool={annotationToolRef} color={annotationColorRef}
+                    onShape={onAnnotationShape} />
+                )}
+
+                {viewerStatus === 'connected' && (
+                  <FloatingToolbar collapsed={toolbarCollapsed} dock={toolbarDock}
+                    onToggle={() => setToolbarCollapsed(v => { savePref('veloxdesk.toolbarCollapsed', !v); return !v; })}
+                    onDock={() => setToolbarDock(d => {
+                      const next = d === 'top' ? 'bottom' : 'top';
+                      savePref('veloxdesk.toolbarDock', next);
+                      return next;
+                    })}>
+                    <button type="button" disabled={!canSendInput} aria-pressed={canSendInput && controlActive}
+                      onClick={() => {
+                        if (controlActive) sendControlEvent({ kind: 'release-all' });
+                        setControlActive(!controlActive);
+                      }}>
+                      <MousePointer2 />
+                      {remoteSourceInfo.kind !== 'screen' ? 'View only' : !remoteAllowsControl
+                        ? 'Host locked' : controlActive ? 'Control on' : 'Paused'}
+                    </button>
+                    {canSendInput && controlActive && !annotating && (
+                      <>
+                        <button type="button" aria-pressed={inputMode === 'touchpad'}
+                          title={inputMode === 'touchpad' ? 'Switch to direct touch' : 'Use the screen as a laptop touchpad'}
+                          onClick={() => {
+                            const next = inputMode === 'touchpad' ? 'direct' : 'touchpad';
+                            setInputMode(next);
+                            savePref('veloxdesk.inputMode', next);
+                          }}>
+                          {inputMode === 'touchpad' ? <MousePointerClick /> : <Hand />}
+                          {inputMode === 'touchpad' ? 'Touchpad' : 'Direct touch'}
+                        </button>
+                        <button type="button" aria-pressed={touchButton === 2}
+                          onClick={() => setTouchButton(b => b === 2 ? 0 : 2)}
+                          title="Use a right-click on the next tap">Right-click</button>
+                        <button type="button" aria-pressed={touchButton === 1}
+                          onClick={() => setTouchButton(b => b === 1 ? 0 : 1)}
+                          title="Use a middle-click on the next tap">Middle</button>
+                        <button type="button" aria-pressed={touchButton === 'double'}
+                          onClick={() => setTouchButton(b => b === 'double' ? 0 : 'double')}
+                          title="Double-click on the next tap">
+                          {touchButton === 'double' ? 'Tap target' : '2× Click'}
+                        </button>
+                        <button type="button" aria-expanded={showVirtualKeyboard} aria-pressed={showVirtualKeyboard}
+                          onClick={() => setShowVirtualKeyboard(v => !v)}>
+                          <Keyboard /> Keys
+                        </button>
+                      </>
+                    )}
+                    <span className="vd-float-group" role="group" aria-label="Zoom">
+                      <button type="button" aria-label="Zoom out" title="Zoom out" disabled={zoom.scale <= 1}
+                        onClick={() => zoomBy(1 / 1.25)}><ZoomOut /></button>
+                      <button type="button" title="Reset zoom (pinch with two fingers to zoom)" onClick={resetZoom}
+                        disabled={zoom.scale <= 1}>{Math.round(zoom.scale * 100)}%</button>
+                      <button type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom.scale >= 4}
+                        onClick={() => zoomBy(1.25)}><ZoomIn /></button>
+                    </span>
+                    <button type="button" aria-pressed={lowLatency} onClick={() => toggleLowLatency()}
+                      title="Lower the resolution and frame rate on slow Wi-Fi or mobile data">
+                      <Zap /> Low latency
+                    </button>
+                    {remoteAudio && streamHasAudio && (
+                      <button type="button" aria-pressed={!audioMuted} onClick={toggleAudio}
+                        title={audioMuted ? 'Play the PC audio' : 'Mute the PC audio'}>
+                        {audioMuted ? <VolumeX /> : <Volume2 />} {audioMuted ? 'Sound off' : 'Sound on'}
+                      </button>
+                    )}
+                    <DisplayPicker displays={remoteDisplays} current={remoteDisplayCurrent}
+                      pending={displayPending} onRequest={requestDisplay} />
+                    {remoteAnnotations && remoteSourceInfo.kind === 'screen' && (
+                      <button type="button" aria-pressed={annotating} onClick={() => setAnnotating(v => !v)}
+                        title="Draw arrows and highlight areas on the host screen">
+                        <PenLine /> {annotating ? 'Drawing' : 'Annotate'}
+                      </button>
+                    )}
+                    {annotating && (
+                      <span className="vd-float-group" role="group" aria-label="Drawing tools">
+                        {[['arrow', MoveUpRight, 'Arrow'], ['box', Square, 'Highlight box'], ['pen', Highlighter, 'Pen']].map(([tool, Icon, label]) => (
+                          <button key={'tool-' + tool} type="button" aria-pressed={annotationTool === tool}
+                            aria-label={label} title={label} onClick={() => setAnnotationTool(tool)}><Icon /></button>
+                        ))}
+                        <button type="button" className="vd-swatch" style={{ '--swatch': annotationColor }}
+                          aria-label="Change drawing color" title="Change color"
+                          onClick={() => setAnnotationColor(c => ANNOTATION_COLORS[(ANNOTATION_COLORS.indexOf(c) + 1) % ANNOTATION_COLORS.length])}>
+                          <span />
+                        </button>
+                        <button type="button" aria-label="Clear drawings" title="Clear drawings"
+                          onClick={() => sendToHost({ type: 'annotation-clear' })}><Eraser /></button>
+                      </span>
+                    )}
+                    <button type="button" aria-pressed={keepAwake}
+                      title="Keep this device's screen on during the session"
+                      onClick={() => setKeepAwake(v => { savePref('veloxdesk.keepAwake', !v); return !v; })}>
+                      <Coffee /> {keepAwake ? 'Stay awake' : 'May sleep'}
+                    </button>
+                    <button type="button" aria-label="Session settings" title="Layout, pointer speed, haptics and shortcuts"
+                      onClick={() => setShowSettings(true)}><SlidersHorizontal /></button>
+                    <button type="button" className="vd-float-end" onClick={handleDisconnectRemote}>
+                      <Power /> End
+                    </button>
+                  </FloatingToolbar>
+                )}
+
+                {viewerStatus === 'connected' && settings.qualityBadge && (
+                  <QualityBadge stats={liveStats} dock={toolbarDock} lowLatency={lowLatency} />
+                )}
+
+                {viewerStatus === 'connected' && settings.layout === 'gaming' && canSendInput && controlActive &&
+                  !annotating && coarsePointer && (
+                  <GamePad pad={settings.gamePad} onKey={sendGameKey} />
+                )}
+
+                {viewerStatus === 'connected' && (viewerNotice || lowLatencyHint) && (
+                  <div className="vd-toast" role="status">
+                    {viewerNotice || 'The connection looks slow.'}
+                    {!viewerNotice && lowLatencyHint && (
+                      <button type="button" onClick={() => toggleLowLatency(true)}>Turn on Low latency</button>
+                    )}
+                    <button type="button" aria-label="Dismiss" onClick={() => { setViewerNotice(''); setLowLatencyHint(false); }}>×</button>
+                  </div>
+                )}
+
                 {viewerStatus !== 'connected' && (
                   <EmptyDisplay connecting={viewerStatus === 'connecting'} waitingHostName={waitingHostName}
-                    linkReady={linkReady} retrying={reconnecting} />
+                    linkReady={linkReady} retrying={reconnecting}
+                    retryDetail={reconnectInfo ? `Attempt ${reconnectInfo.attempt} of ${reconnectInfo.max}. The host will be asked to approve again.` : ''} />
                 )}
               </div>
 
               {viewerStatus === 'connected' && (
-                <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection} />
+                <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection}
+                  onSample={onVideoSample} />
+              )}
+              {viewerStatus === 'connected' && settings.layout === 'productivity' && canSendInput && controlActive &&
+                coarsePointer && settings.shortcuts.length > 0 && (
+                <ShortcutBar ids={settings.shortcuts} onSend={sendKeyCombo} onCustomize={() => setShowSettings(true)} />
               )}
               {/* Mobile / Virtual Keyboard & Quick Keys Bar */}
               {viewerStatus === 'connected' && canSendInput && controlActive && showVirtualKeyboard && (
@@ -2124,11 +2810,20 @@ export default function RemoteDesktopWorkspace() {
                 <PermissionSwitch icon={UserCheck} label="Require connection approval"
                   checked={hostInfo?.requireApproval !== false}
                   onChange={async next => setHostInfo(await api.setRequireApproval(next))} />
+                {api?.platform === 'win32' && (
+                  <PermissionSwitch icon={Volume2} label="Share PC audio"
+                    description="Let the viewer hear sound playing on a shared display."
+                    checked={shareAudio} onChange={toggleShareAudio} />
+                )}
+                <PermissionSwitch icon={PenLine} label="Allow screen annotations"
+                  description="Viewers can draw arrows and highlights that fade from your screen."
+                  checked={allowAnnotations} onChange={toggleAllowAnnotations} />
               </div>
             </aside>
           )}
         </div>
         {isElectron && <p className="vd-footnote"><LockKeyhole /> Only share your ID and PIN with someone you trust. One viewer can connect at a time.</p>}
+      </div>
       </div>
 
       {/* File Transfer Modal */}
@@ -2154,6 +2849,7 @@ export default function RemoteDesktopWorkspace() {
           onReveal={(p) => api?.revealFile(p)}
           onOpenFolder={() => api?.openReceivedFolder()}
           onOpenDownloads={(name) => (name ? api?.revealDownload?.(name) : api?.openDownloadsFolder?.())}
+          onOpenNative={isNativeMobile ? (t) => VeloxDevice.openDownload({ uri: t.uri }).catch(() => {}) : undefined}
           onClear={handleClearFinished}
           isElectron={isElectron}
           receiveEnabled={hostInfo?.allowFileTransfer !== false}
@@ -2192,6 +2888,24 @@ export default function RemoteDesktopWorkspace() {
       </ToolModal>
 
       {/* Incoming Connection Accept / Reject Modal */}
+      <QrScanner open={showQrScanner} onClose={() => setShowQrScanner(false)} onResult={applyPairing} />
+      {isElectron && (
+        <PairingQr open={showHostQr} onClose={() => setShowHostQr(false)}
+          deviceId={formatDeviceId(internetDeviceId)}
+          lanAddress={hostInfo?.serverRunning ? `${hostInfo.primaryIp}:${hostInfo.port}` : ''}
+          link={buildPairingLink({
+            id: internetDeviceId,
+            lanHost: hostInfo?.serverRunning ? hostInfo.primaryIp : '',
+            lanPort: hostInfo?.port,
+          })} />
+      )}
+      <ConnectionTestPanel open={showSpeedTest} onClose={() => setShowSpeedTest(false)}
+        iceServers={buildIceServers(turnConfig)} turnConfigured={Boolean(turnConfig.urls)}
+        lowLatency={lowLatency} onEnableLowLatency={() => toggleLowLatency(true)} />
+      {isElectron && <DisplayRequestDialog request={displayRequest} onRespond={respondDisplayRequest} />}
+      <SessionSettings open={showSettings} onClose={() => setShowSettings(false)} settings={settings}
+        onChange={updateSettings}
+        hapticsSupported={Boolean(isNativeMobile || (typeof navigator !== 'undefined' && navigator.vibrate))} />
       {incomingRequest && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"

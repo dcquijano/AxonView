@@ -50,5 +50,11 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AxonView needs local network access to connect to your Windows or macOS computer on the same Wi-Fi.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>AxonView uses the camera only to scan a computer's pairing QR code.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>

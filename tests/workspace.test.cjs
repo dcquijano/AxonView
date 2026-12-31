@@ -21,7 +21,7 @@ const imports = {
 runInNewContext(transformSync(source, { loader: 'jsx', format: 'cjs' }).code, {
   module: moduleUnderTest, require: name => imports[name],
 });
-const { DeviceStrip, UpdateNotice, WorkspaceHeader } = moduleUnderTest.exports;
+const { DeviceStrip, UpdateNotice, WorkspaceHeader, WorkspaceSidebar } = moduleUnderTest.exports;
 const render = (Control, props) => renderToStaticMarkup(React.createElement(Control, props));
 
 test('first-run guide respects dismissal, can reopen, and only offers hosting on desktop', () => {
@@ -91,4 +91,19 @@ test('manual Mac updates link to the DMG, Windows updates keep the native action
   const windows = render(UpdateNotice, { update });
   assert.match(windows, /Download update/);
   assert.doesNotMatch(windows, /href=/);
+});
+
+test('workspace sidebar collapses cleanly and shows activity counts and host controls', () => {
+  const expanded = render(WorkspaceSidebar, { collapsed: false, host: true, transfers: 3, unread: 1, setupAvailable: true });
+  assert.match(expanded, /data-collapsed="false"/);
+  assert.match(expanded, /Screen sharing/);
+  assert.match(expanded, /Saved computers/);
+  assert.match(expanded, /Session settings/);
+  assert.match(expanded, /File transfer.*>3</);
+  assert.match(expanded, /Chat.*>1</);
+  assert.match(expanded, /Collapse sidebar/);
+  const collapsed = render(WorkspaceSidebar, { collapsed: true, host: false, setupAvailable: false });
+  assert.match(collapsed, /data-collapsed="true"/);
+  assert.doesNotMatch(collapsed, /Screen sharing|Setup guide/);
+  assert.match(collapsed, /Expand sidebar/);
 });

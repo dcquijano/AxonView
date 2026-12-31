@@ -97,6 +97,28 @@ Use JDK 21 and Android SDK 37. Production builds require a stable release signin
 
 Without these settings the Android release build fails. The workflow runs `apksigner verify` on the release APK before uploading it. Previously installed debug builds may require a backup and uninstall before moving to the release signature. Test upgrades on a separate device and retain the same release signing key for future versions. See [Android app signing](https://developer.android.com/studio/publish/app-signing).
 
-The CI workflow tests and builds the web app on branch pushes and pull requests. **Build Installers** runs manually or for a version tag matching `package.json`. A matching tag publishes successful platform builds to GitHub Releases. Windows and Android can arrive before Apple builds. The download page looks for a usable installer per platform across the latest 100 releases. It excludes older Android debug packages. Windows builds remain unsigned, macOS builds are not notarized, and CI produces an unsigned iOS IPA for sideloading.
+The CI workflow tests and builds the web app on branch pushes and pull requests. **Build Installers** runs manually or for a version tag matching `package.json`. A matching tag publishes successful platform builds to GitHub Releases. Windows and Android can arrive before Apple builds. The download page looks for a usable installer per platform across the latest 100 releases. It excludes older Android debug packages. CI produces an unsigned iOS IPA for sideloading.
+
+## Windows and macOS code signing
+
+Desktop installers are signed only when certificates are configured. Without them, **Build Installers** still publishes unsigned builds and adds a warning to the run. Windows SmartScreen and macOS Gatekeeper then warn users on first launch.
+
+| GitHub Actions secret | Purpose |
+| --- | --- |
+| `WIN_CSC_LINK` | Windows code-signing certificate (`.pfx`) encoded as Base64, or an HTTPS link to it |
+| `WIN_CSC_KEY_PASSWORD` | Password for the `.pfx` |
+| `MAC_CSC_LINK` | **Developer ID Application** certificate (`.p12`) encoded as Base64 |
+| `MAC_CSC_KEY_PASSWORD` | Password for the `.p12` |
+| `APPLE_ID` | Apple ID used for notarization |
+| `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for that Apple ID |
+| `APPLE_TEAM_ID` | Apple Developer Team ID |
+
+When the Windows secrets are present, the workflow signs the installer and fails unless `Get-AuthenticodeSignature` reports `Valid`. When the macOS secrets are present, it signs with the hardened runtime (`build/entitlements.mac.plist`), notarizes with Apple, and checks the app with `codesign`, `spctl` and `stapler`. A partially configured set of secrets fails the build instead of silently producing an unsigned installer. Certificates from an OV/EV certificate authority or Azure Trusted Signing (Windows) and an Apple Developer Program membership (macOS) are required. Never commit certificates or passwords to the repository.
+
+```powershell
+# Encode a certificate for a GitHub secret (do not print it)
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\certificate.pfx")) | gh secret set WIN_CSC_LINK --repo dcquijano/AxonView
+gh secret set WIN_CSC_KEY_PASSWORD --repo dcquijano/AxonView
+```
 
 If GitHub cannot allocate an Apple Silicon runner, rerun the failed Mac job to use an Intel runner. Both build a universal DMG. For a release that predates this workflow change, run **Build Installers** from the updated branch with `target_tag` set to the existing release tag. This rebuilds the Mac installer from that tag and publishes it to the release.

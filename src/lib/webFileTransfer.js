@@ -59,6 +59,13 @@ function isValidId(id) {
   return typeof id === 'string' && id.length > 0 && id.length <= 64 && /^[\w-]+$/.test(id);
 }
 
+// Decoded size of a base64 string without decoding it.
+export function base64Size(b64) {
+  if (typeof b64 !== 'string' || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return -1;
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return (b64.length / 4) * 3 - padding;
+}
+
 function triggerDownload(blob, fileName) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -80,18 +87,22 @@ export class WebFileTransfer {
    * @param {(evt: object) => void} opts.emit
    * @param {() => boolean} [opts.canReceive]
    * @param {(blob: Blob, name: string) => void} [opts.save]
+   * @param {(info: {id: string, name: string, size: number}) => Promise<object>} [opts.createSink]
+   *   Streams incoming chunks to storage (used by the phone apps) instead of memory.
    */
   constructor({
     send,
     emit,
     canReceive = () => true,
     save = triggerDownload,
+    createSink = null,
     chunkSize = CHUNK_SIZE,
   }) {
     this.sendRaw = send;
     this.emit = emit;
     this.canReceive = canReceive;
     this.save = save;
+    this.createSink = createSink;
     this.chunkSize = chunkSize;
     this.interactiveUntil = 0;
     this.transfers = new Map();
@@ -123,6 +134,8 @@ export class WebFileTransfer {
       transferred: t.transferred,
       status: t.status,
       path: null,
+      uri: t.uri || null,
+      note: t.note || null,
       error: t.error || null,
     });
   }
@@ -160,6 +173,7 @@ export class WebFileTransfer {
     t.error = error || null;
     t.chunks = [];
     t.file = null;
+    if (status !== 'done') t.sink?.abort?.();
     this._publish(t, true);
     this.transfers.delete(t.id);
     t.resolveDone();
@@ -287,12 +301,85 @@ export class WebFileTransfer {
     }
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
     t.status = 'active';
+    if (this.createSink) {
+      t.announced = 0;
+      t.queue = Promise.resolve()
+        .then(() => this.createSink({ id, name: t.name, size }))
+        .then((sink) => {
+          t.sink = sink;
+          if (t.finished) {
+            sink?.abort?.();
+            return;
+          }
+          this._send({ type: 'file-accept', id });
+          this._publish(t, true);
+        })
+        .catch((err) => {
+          if (t.finished) return;
+          reject(err?.message || 'The receiving device could not store the file');
+          this._finish(t, 'error', err?.message || 'Could not store the file');
+        });
+      return;
+    }
     this._send({ type: 'file-accept', id });
     this._publish(t, true);
   }
 
+  // Chunks are written in order; each ACK waits for its write, which limits
+  // the sender to the transfer window instead of filling the phone's memory.
+  _onSinkChunk(t, msg) {
+    const fail = (err) => {
+      if (t.finished) return;
+      this._send({ type: 'file-done', id: t.id, ok: false, error: err.message });
+      this._finish(t, 'error', err.message);
+    };
+    try {
+      if (msg.index !== t.nextIndex) throw new Error('Data arrived out of order');
+      const length = base64Size(msg.data);
+      if (length <= 0 || length > 1024 * 1024) throw new Error('Invalid chunk size');
+      if (t.announced + length > t.size) throw new Error('Received more data than announced');
+      t.announced += length;
+      t.nextIndex += 1;
+      const { index, data } = msg;
+      t.queue = t.queue.then(async () => {
+        if (t.finished) return;
+        await t.sink.write(data, length);
+        if (t.finished) return;
+        t.transferred += length;
+        this._send({ type: 'file-ack', id: t.id, index, received: t.transferred });
+        this._publish(t);
+      }).catch((err) => fail(new Error(err?.message || 'Could not write the file')));
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  _onSinkComplete(t) {
+    t.queue = t.queue.then(async () => {
+      if (t.finished) return;
+      if (t.transferred !== t.size) throw new Error('File size did not match');
+      t.status = 'saving';
+      this._publish(t, true);
+      const saved = await t.sink.close();
+      if (t.finished) return;
+      t.uri = saved?.uri || null;
+      t.note = saved?.note || null;
+      this._send({ type: 'file-done', id: t.id, ok: true });
+      this._finish(t, 'done');
+    }).catch((err) => {
+      if (t.finished) return;
+      const message = err?.message || 'Could not save the file';
+      this._send({ type: 'file-done', id: t.id, ok: false, error: message });
+      this._finish(t, 'error', message);
+    });
+  }
+
   _onChunk(t, msg) {
     if (!t || t.direction !== 'receive' || t.finished) return;
+    if (t.queue) {
+      this._onSinkChunk(t, msg);
+      return;
+    }
     try {
       if (msg.index !== t.nextIndex) throw new Error('Data arrived out of order');
       if (typeof msg.data !== 'string') throw new Error('Invalid data');
@@ -312,6 +399,10 @@ export class WebFileTransfer {
 
   _onComplete(t) {
     if (!t || t.direction !== 'receive' || t.finished) return;
+    if (t.queue) {
+      this._onSinkComplete(t);
+      return;
+    }
     if (t.transferred !== t.size) {
       this._send({ type: 'file-done', id: t.id, ok: false, error: 'File size did not match' });
       this._finish(t, 'error', 'File size did not match');

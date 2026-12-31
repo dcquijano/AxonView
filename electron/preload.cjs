@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   flashWindow: (active) => ipcRenderer.send('rd:flash-window', Boolean(active)),
   hostSendSignal: (msg) => ipcRenderer.send('rd:host-send-signal', msg),
   injectInput: (evt) => ipcRenderer.send('rd:inject-input', evt),
+  annotate: (shape) => ipcRenderer.send('rd:annotate', shape),
+  clearAnnotations: () => ipcRenderer.send('rd:annotate-clear'),
 
   // File transfer (channel: 'host' = a viewer connected to this PC, 'viewer' = the PC I'm viewing)
   getPathForFile: (file) => {

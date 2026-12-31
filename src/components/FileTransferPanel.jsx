@@ -17,14 +17,15 @@ const STATUS_LABEL = {
   queued: 'Waiting',
   pending: 'Waiting for the other device',
   active: 'Transferring',
+  saving: 'Saving to this phone',
   done: 'Completed',
   error: 'Failed',
   rejected: 'Declined',
   cancelled: 'Cancelled',
 };
 
-function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads }) {
-  const isActive = t.status === 'queued' || t.status === 'pending' || t.status === 'active';
+function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads, onOpenNative }) {
+  const isActive = t.status === 'queued' || t.status === 'pending' || t.status === 'active' || t.status === 'saving';
   const percent =
     t.size > 0 ? Math.min(100, Math.round((t.transferred / t.size) * 100)) : t.status === 'done' ? 100 : 0;
   const Icon = t.direction === 'send' ? ArrowUpFromLine : ArrowDownToLine;
@@ -119,9 +120,21 @@ function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads }) {
                 ? 'Sent successfully'
                 : t.path
                 ? 'Saved to AxonView Received'
+                : t.note
+                ? t.note
                 : 'Download requested. Check your downloads.'
               : `${STATUS_LABEL[t.status]}${t.error ? `: ${t.error}` : ''}`}
           </span>
+          {onOpenNative && t.status === 'done' && t.direction === 'receive' && t.uri && (
+            <button
+              type="button"
+              onClick={() => onOpenNative(t)}
+              className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Open
+            </button>
+          )}
           {isElectron && t.status === 'done' && t.direction === 'receive' && (t.path || onOpenDownloads) && (
             <button
               type="button"
@@ -150,6 +163,7 @@ export default function FileTransferPanel({
   onReveal,
   onOpenFolder,
   onOpenDownloads,
+  onOpenNative,
   onClear,
   isElectron,
   isNativeMobile,
@@ -167,7 +181,7 @@ export default function FileTransferPanel({
   const limitLabel = route.sendLimit === MAX_RECEIVE_BYTES ? '512 MiB' : '4 GiB';
   const receivesOnDisk = isElectron && activeTarget && !route.internet;
   const receiveHint = isNativeMobile
-    ? 'The mobile app can only send files.'
+    ? 'Incoming files up to 512 MiB are saved to Downloads/AxonView on Android or Files › AxonView on iPhone.'
     : !receiveEnabled
     ? 'Receiving is turned off on this PC.'
     : !activeTarget && isElectron
@@ -275,9 +289,9 @@ export default function FileTransferPanel({
           <p className="text-xs text-slate-500 mt-0.5">
             {!isNativeMobile && <>or <span className="text-indigo-600 font-semibold">browse files</span> · </>}
             {route.unknownViewer && !route.internet
-              ? 'Desktop up to 4 GiB · Browser up to 512 MiB'
+              ? 'Desktop up to 4 GiB · Browser and phone up to 512 MiB'
               : `Up to ${limitLabel} per file`}
-            {route.unknownViewer && ' · Mobile apps can only send files'}
+            {route.unknownViewer && ' · Older phone apps can only send files'}
           </p>
         )}
       </div>
@@ -321,6 +335,7 @@ export default function FileTransferPanel({
                 onCancel={onCancel}
                 onReveal={onReveal}
                 onOpenDownloads={onOpenDownloads}
+                onOpenNative={onOpenNative}
               />
             ))}
           </ul>

@@ -17,14 +17,17 @@
         let choice;
         try { choice = localStorage.getItem('veloxdesk.theme'); } catch {}
         const root = document.documentElement;
-        root.dataset.themeChoice = choice === 'light' || choice === 'dark' ? choice : 'system';
+        const known = choice === 'light' || choice === 'dark' || choice === 'oled';
+        root.dataset.themeChoice = known ? choice : 'system';
+        if (choice === 'oled') root.dataset.oled = 'true';
         root.dataset.theme = root.dataset.themeChoice === 'system'
           ? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-          : choice;
+          : choice === 'oled' ? 'dark' : choice;
       })();
     </script>
     <style>
       html[data-theme="dark"] { color-scheme: dark; background-color: #0b1120; }
+      html[data-oled] { background-color: #000; }
     </style>
   </head>
   <body class="bg-white text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900">

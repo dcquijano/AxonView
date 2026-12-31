@@ -57,9 +57,27 @@ export function connectionQuality({ rttMs, loss, jitterMs }) {
   return 'Limited data';
 }
 
+// Viewers can request Low-latency mode on slow links: half resolution, a lower
+// frame rate and a tighter bitrate ceiling. 'auto' leaves full quality.
+export const LOW_LATENCY = Object.freeze({ scaleResolutionDownBy: 2, maxFramerate: 20, maxBitrate: 700000 });
+
+export function applyQualityMode(encoding, mode) {
+  const low = mode === 'low';
+  const scale = low ? LOW_LATENCY.scaleResolutionDownBy : 1;
+  const fps = low ? LOW_LATENCY.maxFramerate : 30;
+  let changed = false;
+  if ((encoding.scaleResolutionDownBy || 1) !== scale) { encoding.scaleResolutionDownBy = scale; changed = true; }
+  if ((encoding.maxFramerate || 30) !== fps) { encoding.maxFramerate = fps; changed = true; }
+  if (low && (!encoding.maxBitrate || encoding.maxBitrate > LOW_LATENCY.maxBitrate)) {
+    encoding.maxBitrate = LOW_LATENCY.maxBitrate;
+    changed = true;
+  }
+  return changed;
+}
+
 // Leave congestion control to WebRTC. Adjust only its video ceiling, reserving
 // headroom for input and transfers, and recover gradually after a bad sample.
-export function nextVideoBitrate(current, { availableBitrate, loss, rttMs }) {
+export function nextVideoBitrate(current, { availableBitrate, loss, rttMs }, cap = Infinity) {
   const baseline = current || 4000000;
   const hasCapacity = Number.isFinite(availableBitrate) && availableBitrate > 0;
   const ceiling = hasCapacity ? Math.min(6000000, availableBitrate * 0.85) : 6000000;
@@ -71,6 +89,6 @@ export function nextVideoBitrate(current, { availableBitrate, loss, rttMs }) {
   } else if ((hasCapacity || Number.isFinite(loss)) && (loss ?? 0) < 0.02) {
     target += 250000;
   }
-  const bounded = Math.max(350000, Math.min(ceiling, target));
+  const bounded = Math.max(350000, Math.min(ceiling, cap, target));
   return Math.round(bounded / 50000) * 50000;
 }

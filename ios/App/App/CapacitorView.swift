@@ -1,10 +1,167 @@
 import SwiftUI
 import Capacitor
+import UIKit
 
 public struct CapacitorView: UIViewControllerRepresentable {
     public func makeUIViewController(context: Context) -> CAPBridgeViewController {
-        CAPBridgeViewController()
+        AxonBridgeViewController()
     }
 
     public func updateUIViewController(_ vc: CAPBridgeViewController, context: Context) {}
+}
+
+// Registers AxonView's native helpers with the Capacitor bridge.
+class AxonBridgeViewController: CAPBridgeViewController {
+    override open func capacitorDidLoad() {
+        bridge?.registerPluginInstance(VeloxDevicePlugin())
+    }
+}
+
+// Native helpers for the phone viewer: keep the screen awake during a session
+// and save files received from the PC into Files › On My iPhone › AxonView.
+@objc(VeloxDevicePlugin)
+public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "VeloxDevicePlugin"
+    public let jsName = "VeloxDevice"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "setKeepAwake", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadBegin", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadAppend", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadFinish", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadAbort", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openDownload", returnType: CAPPluginReturnPromise),
+    ]
+
+    private let queue = DispatchQueue(label: "app.axonview.files")
+    private var incoming: [String: URL] = [:] // Accessed only on `queue`.
+
+    @objc func setKeepAwake(_ call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? false
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = enabled
+            call.resolve()
+        }
+    }
+
+    // Short haptic pulse confirming a phone tap or click on the remote PC.
+    @objc func haptic(_ call: CAPPluginCall) {
+        let style = call.getString("style") ?? "light"
+        DispatchQueue.main.async {
+            let feedback: UIImpactFeedbackGenerator.FeedbackStyle =
+                style == "heavy" ? .heavy : style == "medium" ? .medium : .light
+            let generator = UIImpactFeedbackGenerator(style: feedback)
+            generator.prepare()
+            generator.impactOccurred()
+            call.resolve()
+        }
+    }
+
+    private func safeName(_ raw: String?) -> String {
+        var name = (raw ?? "").replacingOccurrences(of: "\\", with: "/")
+        if let last = name.split(separator: "/").last { name = String(last) }
+        let banned = CharacterSet(charactersIn: "<>:\"|?*").union(.controlCharacters)
+        name = String(name.unicodeScalars.map { banned.contains($0) ? "_" : Character($0) })
+            .trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name == "." || name == ".." { name = "file" }
+        return String(name.prefix(180))
+    }
+
+    private func uniqueURL(in dir: URL, name: String) -> URL {
+        var url = dir.appendingPathComponent(name)
+        let stem = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var index = 1
+        while FileManager.default.fileExists(atPath: url.path) && index < 1000 {
+            url = dir.appendingPathComponent(ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)")
+            index += 1
+        }
+        return url
+    }
+
+    @objc func downloadBegin(_ call: CAPPluginCall) {
+        queue.async {
+            let token = UUID().uuidString
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(token + ".part")
+            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                call.reject("This phone could not prepare storage for the incoming file.")
+                return
+            }
+            self.incoming[token] = url
+            call.resolve(["token": token])
+        }
+    }
+
+    @objc func downloadAppend(_ call: CAPPluginCall) {
+        let token = call.getString("token") ?? ""
+        let data = call.getString("data") ?? ""
+        queue.async {
+            guard let url = self.incoming[token], let bytes = Data(base64Encoded: data) else {
+                call.reject("The incoming file transfer was cancelled.")
+                return
+            }
+            do {
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: bytes)
+                call.resolve()
+            } catch {
+                call.reject("Could not write the incoming file. Check free storage.")
+            }
+        }
+    }
+
+    @objc func downloadFinish(_ call: CAPPluginCall) {
+        let token = call.getString("token") ?? ""
+        let name = safeName(call.getString("name"))
+        queue.async {
+            guard let part = self.incoming.removeValue(forKey: token) else {
+                call.reject("The incoming file transfer was cancelled.")
+                return
+            }
+            do {
+                let docs = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+                let dir = docs.appendingPathComponent("Received", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let target = self.uniqueURL(in: dir, name: name)
+                try FileManager.default.moveItem(at: part, to: target)
+                call.resolve(["uri": target.absoluteString, "location": "Files › AxonView › Received"])
+            } catch {
+                try? FileManager.default.removeItem(at: part)
+                call.reject("Could not save the file. Check free storage.")
+            }
+        }
+    }
+
+    @objc func downloadAbort(_ call: CAPPluginCall) {
+        let token = call.getString("token") ?? ""
+        queue.async {
+            if let part = self.incoming.removeValue(forKey: token) {
+                try? FileManager.default.removeItem(at: part)
+            }
+            call.resolve()
+        }
+    }
+
+    @objc func openDownload(_ call: CAPPluginCall) {
+        guard let raw = call.getString("uri"), let url = URL(string: raw), url.isFileURL,
+              FileManager.default.fileExists(atPath: url.path) else {
+            call.reject("This file cannot be opened.")
+            return
+        }
+        DispatchQueue.main.async {
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("This file cannot be opened.")
+                return
+            }
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = presenter.view
+            sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX,
+                                                                     y: presenter.view.bounds.midY, width: 0, height: 0)
+            presenter.present(sheet, animated: true)
+            call.resolve()
+        }
+    }
 }

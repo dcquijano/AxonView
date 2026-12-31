@@ -15,7 +15,9 @@ const DownloadModal = lazy(() =>
 );
 
 export default function App() {
-  const [activeView, setActiveView] = useState('overview');
+  // A scanned pairing QR code (?connect=ID) opens the web viewer directly.
+  const [activeView, setActiveView] = useState(() =>
+    typeof window !== 'undefined' && /[?&](connect|lan)=/.test(window.location?.search || '') ? 'remote' : 'overview');
   const [selectedUseCase, setSelectedUseCase] = useState(null);
   const [downloadPlatform, setDownloadPlatform] = useState(null);
 

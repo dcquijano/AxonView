@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle, BookOpen, Check, ChevronDown, Copy, DownloadCloud, Eye, EyeOff, FolderUp,
-  Globe, History, KeyRound, LoaderCircle, MessageSquare, Monitor,
-  RefreshCw, Settings2, ShieldCheck, Wifi, X,
+  Globe, History, KeyRound, LoaderCircle, MessageSquare, Monitor, QrCode,
+  RefreshCw, Settings2, ShieldCheck, Wifi, X, Cable, ScreenShare, Star, SlidersHorizontal,
+  PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import { APP_VERSION } from '../data/downloads';
 import { ThemePicker } from './Navbar';
@@ -123,7 +124,7 @@ function CopyButton({ value, label }) {
   );
 }
 
-export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, sharing }) {
+export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, sharing, onShowQr }) {
   const [visible, setVisible] = useState(false);
   const [showNetwork, setShowNetwork] = useState(false);
   const lan = info?.serverRunning;
@@ -153,6 +154,11 @@ export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, shari
           <div className="vd-value">
             <strong>{deviceId}</strong>
             <CopyButton label="Internet ID" value={deviceId} />
+            {onShowQr && (
+              <IconButton label="Show pairing QR code" aria-haspopup="dialog" disabled={!deviceId} onClick={onShowQr}>
+                <QrCode />
+              </IconButton>
+            )}
             <IconButton label="Generate new Internet ID" disabled={sharing} onClick={newId}><RefreshCw /></IconButton>
           </div>
         </div>
@@ -195,6 +201,41 @@ export function DeviceStrip({ info, setInfo, api, deviceId, status, newId, shari
   );
 }
 
+// Collapsible navigation rail for the desktop and tablet apps. Phones keep the
+// compact header toolbar instead.
+export function WorkspaceSidebar({ collapsed, onToggle, host, transfers = 0, unread = 0, setupAvailable, onNavigate, openTool, onSettings }) {
+  const items = [
+    ['remote', Cable, 'Remote PC', () => onNavigate('remote')],
+    host && ['share', ScreenShare, 'Screen sharing', () => onNavigate('share')],
+    ['devices', Star, 'Saved computers', () => onNavigate('devices')],
+    ['files', FolderUp, 'File transfer', () => openTool('files'), transfers],
+    ['chat', MessageSquare, 'Chat', () => openTool('chat'), unread],
+    ['history', History, 'History', () => openTool('history')],
+    ['settings', SlidersHorizontal, 'Session settings', onSettings],
+    setupAvailable && ['setup', BookOpen, 'Setup guide', () => openTool('setup')],
+  ].filter(Boolean);
+  return (
+    <nav className="vd-sidebar" data-collapsed={collapsed ? 'true' : 'false'} aria-label="Workspace">
+      <ul>
+        {items.map(([id, Icon, label, onClick, count]) => (
+          <li key={'nav-' + id}>
+            <button type="button" onClick={onClick} title={collapsed ? label : undefined} aria-label={collapsed ? label : undefined}>
+              <Icon />
+              <span className="vd-sidebar-label">{label}</span>
+              {count > 0 && <span className="vd-counter">{count}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button type="button" className="vd-sidebar-toggle" onClick={onToggle} aria-expanded={!collapsed}
+        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+        {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+        <span className="vd-sidebar-label">Collapse</span>
+      </button>
+    </nav>
+  );
+}
+
 export function PermissionSwitch({ icon: Icon, label, checked, onChange, disabled, description }) {
   return (
     <button type="button" className="vd-permission" role="switch" aria-checked={checked}
@@ -206,12 +247,13 @@ export function PermissionSwitch({ icon: Icon, label, checked, onChange, disable
   );
 }
 
-export function EmptyDisplay({ connecting, waitingHostName, linkReady, retrying }) {
+export function EmptyDisplay({ connecting, waitingHostName, linkReady, retrying, retryDetail }) {
   const title = !connecting ? 'No active session' : waitingHostName ? 'Waiting for approval'
     : linkReady ? 'Waiting for video' : retrying ? 'Reconnecting…' : 'Connecting…';
   const detail = !connecting ? 'Connect to a PC to see its screen here.'
     : waitingHostName ? `Waiting for ${waitingHostName} to accept your request.`
     : linkReady ? 'You can transfer files while the host starts sharing.'
+    : retrying && retryDetail ? `The network changed or dropped. ${retryDetail}`
     : 'Establishing a connection to the remote PC.';
   return (
     <div className="vd-empty" role="status">

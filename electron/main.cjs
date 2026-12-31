@@ -32,6 +32,7 @@ const { WebSocketServer, WebSocket } = require('ws');
 const { InputController } = require('./inputController.cjs');
 const { FileTransferEndpoint } = require('./fileTransfer.cjs');
 const { AppUpdater } = require('./updater.cjs');
+const { createAnnotationOverlay } = require('./annotationOverlay.cjs');
 
 // Override with VELOXDESK_PORT to run a second instance on the same PC (useful for testing).
 const DEFAULT_PORT = Number(process.env.VELOXDESK_PORT) || 47890;
@@ -44,6 +45,9 @@ if (!gotTheLock) {
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let annotationOverlay = null;
+const getAnnotationOverlay = () => (annotationOverlay ??= createAnnotationOverlay({ BrowserWindow, screen }));
+const clearAnnotations = () => annotationOverlay?.clear();
 const inputController = new InputController();
 
 const getTurnFilePath = () => path.join(app.getPath('userData'), 'turn-config.bin');
@@ -605,7 +609,9 @@ async function startHostServer(port = DEFAULT_PORT) {
           return;
         }
 
-        if (msg.type === 'answer' || msg.type === 'ice-candidate' || msg.type === 'clipboard') {
+        if (msg.type === 'answer' || msg.type === 'ice-candidate' || msg.type === 'clipboard' ||
+            msg.type === 'quality' || msg.type === 'display-request' ||
+            msg.type === 'annotation' || msg.type === 'annotation-clear') {
           notifyRenderer('rd:host-signal', msg);
         } else if (msg.type === 'input' && allowRemoteControl && activeDisplayBounds) {
           inputController.handleEvent(msg.event, activeDisplayBounds);
@@ -628,6 +634,7 @@ async function startHostServer(port = DEFAULT_PORT) {
         }
         if (activeViewerWs === ws) {
           inputController.releaseAll();
+          clearAnnotations();
           hostFiles.abortAll('The other device disconnected');
           activeViewerWs = null;
           activeViewerInfo = null;
@@ -784,6 +791,8 @@ function connectToRemoteHost({ host, port, pin, viewerName, attemptId }) {
         msg.type === 'offer' ||
         msg.type === 'ice-candidate' ||
         msg.type === 'host-control-state' ||
+        msg.type === 'displays' ||
+        msg.type === 'display-response' ||
         msg.type === 'disconnected'
       ) {
         notifyRenderer('rd:viewer-signal', { ...msg, attemptId });
@@ -975,9 +984,18 @@ function registerIpcHandlers() {
       });
   });
 
+  // Annotations from the connected viewer, drawn on a click-through overlay
+  // above the shared display. Only full displays (with bounds) are supported.
+  ipcMain.on('rd:annotate', (_e, shape) => {
+    if (!activeDisplayBounds || !(activeViewerWs || internetSession)) return;
+    getAnnotationOverlay().draw(shape, activeDisplayBounds);
+  });
+  ipcMain.on('rd:annotate-clear', () => clearAnnotations());
+
   ipcMain.on('rd:set-active-bounds', (_e, bounds) => {
     if (activeDisplayBounds) inputController.releaseAll();
     activeDisplayBounds = bounds || null;
+    clearAnnotations();
     // Start the Windows input helper while the approved display's video
     // negotiates, so the first tap need not wait for it to initialize.
     if (activeDisplayBounds && allowRemoteControl && (activeViewerWs || internetSession)) {
@@ -1171,6 +1189,7 @@ function createWindow() {
   });
 
   const clearSessions = () => {
+    clearAnnotations();
     releaseInternet(internetSession);
     clearPendingRequests('Host closed');
     if (activeViewerWs) {
@@ -1258,6 +1277,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  annotationOverlay?.dispose();
   if (tray) {
     try { tray.destroy(); } catch { /* ignore */ }
     tray = null;

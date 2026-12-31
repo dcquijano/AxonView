@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, ChevronDown } from 'lucide-react';
-import { connectionQuality, nextVideoBitrate, videoStats } from '../lib/videoMetrics';
+import { applyQualityMode, connectionQuality, LOW_LATENCY, nextVideoBitrate, videoStats } from '../lib/videoMetrics';
 
 // A PeerJS call or a LAN RTCPeerConnection can appear after approval or
 // change during recovery. Read the live peer without restarting on each render.
@@ -43,28 +43,54 @@ function useVideoStats(getPeer, active, direction, onSample) {
   }, [active, direction]);
 }
 
-export function useAdaptiveVideo(getHostPeer, active) {
+export function useAdaptiveVideo(getHostPeer, active, getQuality = () => 'auto') {
   useVideoStats(getHostPeer, active, 'outbound', async (stats, pc) => {
     const sender = pc.getSenders().find((item) => item.track?.kind === 'video');
     if (!sender?.getParameters || !sender.setParameters) return;
     const params = sender.getParameters();
     if (params.encodings?.length !== 1) return;
     const encoding = params.encodings[0];
-    const next = nextVideoBitrate(encoding.maxBitrate, stats);
-    if (encoding.maxBitrate === next) return;
-    encoding.maxBitrate = next;
-    await sender.setParameters(params);
+    const mode = getQuality();
+    let changed = applyQualityMode(encoding, mode);
+    const next = nextVideoBitrate(encoding.maxBitrate, stats, mode === 'low' ? LOW_LATENCY.maxBitrate : Infinity);
+    if (encoding.maxBitrate !== next) {
+      encoding.maxBitrate = next;
+      changed = true;
+    }
+    if (changed) await sender.setParameters(params);
   });
 }
 
-export function VideoMetrics({ getPeer }) {
+// Apply a viewer's quality request immediately instead of waiting for the next sample.
+export async function applyQualityToPeer(pc, mode) {
+  const sender = pc?.getSenders?.().find((item) => item.track?.kind === 'video');
+  if (!sender?.getParameters || !sender.setParameters) return false;
+  const params = sender.getParameters();
+  if (params.encodings?.length !== 1) return false;
+  if (!applyQualityMode(params.encodings[0], mode)) return true;
+  if (mode !== 'low' && params.encodings[0].maxBitrate === LOW_LATENCY.maxBitrate) {
+    // Let the adaptive controller climb back from the low-latency ceiling.
+    params.encodings[0].maxBitrate = 1500000;
+  }
+  try {
+    await sender.setParameters(params);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function VideoMetrics({ getPeer, onSample }) {
   const [stats, setStats] = useState();
   const [expanded, setExpanded] = useState(false);
   const readings = useRef(null);
   useEffect(() => {
     if (expanded) readings.current?.scrollIntoView({ block: 'nearest' });
   }, [expanded]);
-  useVideoStats(getPeer, true, 'inbound', setStats);
+  useVideoStats(getPeer, true, 'inbound', (sample) => {
+    setStats(sample);
+    onSample?.(sample);
+  });
   const { width, height, fps, bitrate, rttMs, loss, jitterMs, route } = stats || {};
   const quality = stats ? connectionQuality(stats) : stats === null ? 'Stats unavailable' : 'Measuring…';
   const speed = !Number.isFinite(bitrate) ? null : bitrate >= 1000000

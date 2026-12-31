@@ -6,13 +6,16 @@ export function ThemePicker() {
   const [choice, setChoice] = useState(() =>
     typeof document === 'undefined' ? 'system' : document.documentElement.dataset.themeChoice || 'system'
   );
-  const Icon = choice === 'system' ? SunMoon : choice === 'dark' ? Moon : Sun;
+  const Icon = choice === 'system' ? SunMoon : choice === 'light' ? Sun : Moon;
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.themeChoice = choice;
+    // OLED is the dark theme with true-black surfaces for phone screens.
+    if (choice === 'oled') root.dataset.oled = 'true';
+    else delete root.dataset.oled;
     if (choice !== 'system') {
-      root.dataset.theme = choice;
+      root.dataset.theme = choice === 'oled' ? 'dark' : choice;
       return;
     }
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -44,6 +47,7 @@ export function ThemePicker() {
         <option value="system">System</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
+        <option value="oled">Dark (OLED black)</option>
       </select>
     </label>
   );

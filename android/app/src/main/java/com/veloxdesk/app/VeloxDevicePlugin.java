@@ -1,13 +1,32 @@
 package com.veloxdesk.app;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.os.Build;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.annotation.ActivityCallback;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import com.getcapacitor.PermissionState;
@@ -24,6 +43,9 @@ import com.getcapacitor.annotation.PermissionCallback;
 )
 public class VeloxDevicePlugin extends Plugin {
     private final ExecutorService updates = Executors.newSingleThreadExecutor();
+    // Received files are appended in order on a single background thread.
+    private final ExecutorService files = Executors.newSingleThreadExecutor();
+    private final Map<String, File> incoming = new ConcurrentHashMap<>();
 
     private AxonUpdate update(PluginCall call) {
         return new AxonUpdate(getContext(), call.getString("version"), call.getString("digest"), call.getInt("size", 0));
@@ -90,6 +112,184 @@ public class VeloxDevicePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         updates.shutdownNow();
+        files.shutdownNow();
+        for (File part : incoming.values()) part.delete();
+        incoming.clear();
+    }
+
+    /* Short haptic pulse confirming a phone tap or click on the remote PC. */
+    @PluginMethod
+    public void haptic(PluginCall call) {
+        String style = call.getString("style", "light");
+        getActivity().runOnUiThread(() -> {
+            View view = getBridge().getWebView();
+            int effect = "heavy".equals(style) ? HapticFeedbackConstants.LONG_PRESS
+                    : "medium".equals(style) ? HapticFeedbackConstants.CONTEXT_CLICK
+                    : HapticFeedbackConstants.VIRTUAL_KEY;
+            view.performHapticFeedback(effect);
+            call.resolve();
+        });
+    }
+
+    /* Keep the screen on during an active remote session. */
+    @PluginMethod
+    public void setKeepAwake(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        getActivity().runOnUiThread(() -> {
+            if (enabled) getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            call.resolve();
+        });
+    }
+
+    /* Receive files from the PC: begin, append base64 chunks, then publish to Downloads. */
+    private static String safeName(String raw) {
+        String name = raw == null ? "" : raw.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("[<>:\"|?*\\x00-\\x1f]", "_").trim();
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "file";
+        return name.length() > 180 ? name.substring(0, 180) : name;
+    }
+
+    private static String mimeFor(String name) {
+        int dot = name.lastIndexOf('.');
+        String ext = dot >= 0 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return mime != null ? mime : "application/octet-stream";
+    }
+
+    @PluginMethod
+    public void downloadBegin(PluginCall call) {
+        files.execute(() -> {
+            try {
+                File dir = new File(getContext().getCacheDir(), "incoming");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir");
+                String token = UUID.randomUUID().toString();
+                File part = new File(dir, token + ".part");
+                new FileOutputStream(part).close();
+                incoming.put(token, part);
+                JSObject result = new JSObject();
+                result.put("token", token);
+                call.resolve(result);
+            } catch (IOException e) {
+                call.reject("This phone could not prepare storage for the incoming file.");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadAppend(PluginCall call) {
+        String token = call.getString("token", "");
+        String data = call.getString("data");
+        files.execute(() -> {
+            File part = incoming.get(token);
+            if (part == null || data == null) {
+                call.reject("The incoming file transfer was cancelled.");
+                return;
+            }
+            try (FileOutputStream out = new FileOutputStream(part, true)) {
+                out.write(Base64.decode(data, Base64.DEFAULT));
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("Could not write the incoming file. Check free storage.");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadFinish(PluginCall call) {
+        String token = call.getString("token", "");
+        String name = safeName(call.getString("name"));
+        files.execute(() -> {
+            File part = incoming.remove(token);
+            if (part == null) {
+                call.reject("The incoming file transfer was cancelled.");
+                return;
+            }
+            try {
+                JSObject result = new JSObject();
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentResolver resolver = getContext().getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    values.put(MediaStore.Downloads.MIME_TYPE, mimeFor(name));
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AxonView");
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) throw new IOException("insert");
+                    try (InputStream in = new FileInputStream(part); OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out == null) throw new IOException("open");
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+                    } catch (IOException e) {
+                        resolver.delete(uri, null, null);
+                        throw e;
+                    }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(uri, values, null, null);
+                    result.put("uri", uri.toString());
+                    result.put("location", "Downloads/AxonView");
+                } else {
+                    File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AxonView");
+                    if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir");
+                    File target = new File(dir, name);
+                    for (int i = 1; target.exists() && i < 1000; i++) {
+                        int dot = name.lastIndexOf('.');
+                        String stem = dot > 0 ? name.substring(0, dot) : name;
+                        String ext = dot > 0 ? name.substring(dot) : "";
+                        target = new File(dir, stem + " (" + i + ")" + ext);
+                    }
+                    try (InputStream in = new FileInputStream(part); OutputStream out = new FileOutputStream(target)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+                    }
+                    Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", target);
+                    result.put("uri", uri.toString());
+                    result.put("location", "AxonView app storage");
+                }
+                part.delete();
+                call.resolve(result);
+            } catch (Exception e) {
+                part.delete();
+                call.reject("Could not save the file to Downloads. Check free storage.");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadAbort(PluginCall call) {
+        String token = call.getString("token", "");
+        files.execute(() -> {
+            File part = incoming.remove(token);
+            if (part != null) part.delete();
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void openDownload(PluginCall call) {
+        String raw = call.getString("uri", "");
+        Uri uri = Uri.parse(raw);
+        if (!"content".equals(uri.getScheme())) {
+            call.reject("This file cannot be opened.");
+            return;
+        }
+        String type = getContext().getContentResolver().getType(uri);
+        Intent view = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, type != null ? type : "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        getActivity().runOnUiThread(() -> {
+            try {
+                getActivity().startActivity(Intent.createChooser(view, "Open with"));
+                call.resolve();
+            } catch (RuntimeException e) {
+                call.reject("No app on this phone can open this file.");
+            }
+        });
     }
 
     @PluginMethod
