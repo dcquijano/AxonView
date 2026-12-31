@@ -30,9 +30,9 @@ public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "downloadBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadAppend", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadFinish", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name = "downloadAbort", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name = "downloadClearPartials", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name = "openDownload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadAbort", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadClearPartials", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openDownload", returnType: CAPPluginReturnPromise),
     ]
 
     private let queue = DispatchQueue(label: "app.axonview.files")
