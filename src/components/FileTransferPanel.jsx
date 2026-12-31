@@ -16,6 +16,7 @@ import { MAX_RECEIVE_BYTES } from '../lib/webFileTransfer';
 const STATUS_LABEL = {
   queued: 'Waiting',
   pending: 'Waiting for the other device',
+  'awaiting-approval': 'Waiting for your approval',
   active: 'Transferring',
   saving: 'Saving to this phone',
   done: 'Completed',
@@ -24,7 +25,8 @@ const STATUS_LABEL = {
   cancelled: 'Cancelled',
 };
 
-function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads, onOpenNative }) {
+function TransferRow({ t, isElectron, onAccept, onDecline, onCancel, onReveal, onOpenDownloads, onOpenNative }) {
+  const awaiting = t.status === 'awaiting-approval';
   const isActive = t.status === 'queued' || t.status === 'pending' || t.status === 'active' || t.status === 'saving';
   const percent =
     t.size > 0 ? Math.min(100, Math.round((t.transferred / t.size) * 100)) : t.status === 'done' ? 100 : 0;
@@ -73,7 +75,24 @@ function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads, onOpe
           </p>
         </div>
 
-        {isActive ? (
+        {awaiting ? (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onDecline?.(t)}
+              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold cursor-pointer"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              onClick={() => onAccept?.(t)}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              Accept
+            </button>
+          </div>
+        ) : isActive ? (
           <button
             type="button"
             onClick={() => onCancel(t)}
@@ -112,7 +131,13 @@ function TransferRow({ t, isElectron, onCancel, onReveal, onOpenDownloads, onOpe
         </div>
       )}
 
-      {!isActive && (
+      {awaiting && (
+        <div className="text-[11px] text-indigo-600 font-medium">
+          Incoming file offer · Accept only if you expect this file.
+        </div>
+      )}
+
+      {!isActive && !awaiting && (
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <span className={failed ? 'text-rose-600' : t.status === 'done' ? 'text-emerald-600' : 'text-slate-500'}>
             {t.status === 'done'
@@ -159,6 +184,8 @@ export default function FileTransferPanel({
   transfers,
   onSendFiles,
   onBrowse,
+  onAccept,
+  onDecline,
   onCancel,
   onReveal,
   onOpenFolder,
@@ -190,7 +217,7 @@ export default function FileTransferPanel({
     ? 'Receive up to 4 GiB per file in Downloads\\AxonView Received.'
     : 'Incoming files up to 512 MiB open as downloads.';
   const hasFinished = transfers.some(
-    (t) => !['queued', 'pending', 'active'].includes(t.status)
+    (t) => !['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status)
   );
 
   const sendSelection = (files) => {
@@ -332,6 +359,8 @@ export default function FileTransferPanel({
                 key={`${t.channel}-${t.id}`}
                 t={t}
                 isElectron={isElectron}
+                onAccept={onAccept}
+                onDecline={onDecline}
                 onCancel={onCancel}
                 onReveal={onReveal}
                 onOpenDownloads={onOpenDownloads}

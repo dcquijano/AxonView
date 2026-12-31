@@ -51,20 +51,71 @@ test('Internet uploads leave room for control events then resume full chunks in 
   sender.handleMessage({ type: 'file-done', id, ok: true });
 });
 
-test('web transport checks the receive cap and permission before accepting a file', () => {
+test('web transport requires Accept/Decline and checks storage, receive cap and permission', async () => {
   const messages = [];
+  const events = [];
   let enabled = true;
+  let hasSpace = true;
   const receiver = new WebFileTransfer({
-    send: (msg) => messages.push(msg), emit() {}, canReceive: () => enabled,
+    send: (msg) => messages.push(msg),
+    emit: (evt) => events.push(evt),
+    canReceive: () => enabled,
+    checkStorage: async () => (hasSpace ? { ok: true } : { ok: false, reason: 'Not enough free storage on this phone.' }),
   });
   const offer = (id, size) => receiver.handleMessage({ type: 'file-offer', id, name: 'a.bin', size });
   offer('exact', MAX_RECEIVE_BYTES);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.length, 0, 'must not auto-accept before user approval');
+  assert.equal(events.at(-1).status, 'awaiting-approval');
+  assert.equal(await receiver.accept('exact'), true);
+  assert.equal(messages.at(-1).type, 'file-accept');
+
+  offer('decline-me', 12);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(receiver.decline('decline-me'), true);
+  assert.equal(messages.at(-1).type, 'file-reject');
+
+  hasSpace = false;
+  offer('no-space', 100);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.at(-1).type, 'file-reject');
+  assert.match(messages.at(-1).reason, /storage/i);
+  hasSpace = true;
+
   offer('over', MAX_RECEIVE_BYTES + 1);
+  assert.equal(messages.at(-1).type, 'file-reject');
+  assert.match(messages.at(-1).reason, /512 MiB/);
+
   enabled = false;
   offer('disabled', 1);
-  assert.deepEqual(messages.map((m) => m.type), ['file-accept', 'file-reject', 'file-reject']);
-  assert.match(messages[1].reason, /512 MiB/);
+  assert.equal(messages.at(-1).type, 'file-reject');
   receiver.abortAll();
+});
+
+test('desktop receiver requires approval before creating files and rejects low disk space', async () => {
+  const messages = [];
+  const events = [];
+  let hasSpace = true;
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'axon-ft-'));
+  const endpoint = new FileTransferEndpoint({
+    send: (msg) => messages.push(msg),
+    emit: (evt) => events.push(evt),
+    getSaveDir: () => dir,
+    isReceiveAllowed: () => true,
+    checkStorage: async () => (hasSpace ? { ok: true } : { ok: false, reason: 'Disk full' }),
+  });
+  await endpoint._onOffer({ id: 'o1', name: 'report.pdf', size: 10 });
+  assert.equal(messages.length, 0, 'must not auto-accept');
+  assert.equal(events.at(-1).status, 'awaiting-approval');
+  assert.equal(require('node:fs').readdirSync(dir).length, 0, 'must not create file before Accept');
+  endpoint.decline('o1');
+  assert.equal(messages.at(-1).type, 'file-reject');
+
+  hasSpace = false;
+  await endpoint._onOffer({ id: 'o2', name: 'big.bin', size: 100 });
+  assert.equal(messages.at(-1).type, 'file-reject');
+  assert.match(messages.at(-1).reason, /Disk full/);
+  require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
 
 function mockReceiver(write) {

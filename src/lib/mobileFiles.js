@@ -2,6 +2,19 @@
 // base64 chunk from the wire is appended directly to a temporary file, so the
 // whole file is never held in WebView memory. Finishing publishes it to
 // Downloads/AxonView on Android or Files > AxonView > Received on iOS.
+export async function checkPhoneStorage(plugin, size) {
+  if (!plugin?.checkStorage) return { ok: true };
+  try {
+    const result = await plugin.checkStorage({ size });
+    if (result && result.ok === false) {
+      return { ok: false, reason: result.reason || 'Not enough free storage on this phone.' };
+    }
+    return { ok: true, availableBytes: result?.availableBytes };
+  } catch {
+    return { ok: true };
+  }
+}
+
 export function createNativeFileSink(plugin) {
   return async ({ id, name, size }) => {
     const { token } = await plugin.downloadBegin({ id, name, size });

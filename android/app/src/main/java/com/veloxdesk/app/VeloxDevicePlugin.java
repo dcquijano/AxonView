@@ -6,6 +6,7 @@ import android.os.Build;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.StatFs;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
@@ -159,10 +160,59 @@ public class VeloxDevicePlugin extends Plugin {
         return mime != null ? mime : "application/octet-stream";
     }
 
+    private static final long STORAGE_HEADROOM_BYTES = 64L * 1024L * 1024L;
+
+    private long availableBytesFor(File dir) {
+        File target = dir != null ? dir : getContext().getCacheDir();
+        if (!target.exists()) target = target.getParentFile();
+        if (target == null) target = getContext().getCacheDir();
+        StatFs stat = new StatFs(target.getAbsolutePath());
+        return stat.getAvailableBytes();
+    }
+
+    private boolean hasStorageFor(long size) {
+        long needed = Math.max(0L, size) + STORAGE_HEADROOM_BYTES;
+        File cacheDir = getContext().getCacheDir();
+        if (availableBytesFor(cacheDir) < needed) return false;
+        if (Build.VERSION.SDK_INT >= 29) {
+            File ext = Environment.getExternalStorageDirectory();
+            if (availableBytesFor(ext) < needed) return false;
+        } else {
+            File ext = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (ext != null && availableBytesFor(ext) < needed) return false;
+        }
+        return true;
+    }
+
     @PluginMethod
-    public void downloadBegin(PluginCall call) {
+    public void checkStorage(PluginCall call) {
+        long size = Math.max(0L, Math.round(call.getDouble("size", 0.0)));
         files.execute(() -> {
             try {
+                long available = availableBytesFor(getContext().getCacheDir());
+                boolean ok = hasStorageFor(size);
+                JSObject result = new JSObject();
+                result.put("ok", ok);
+                result.put("availableBytes", available);
+                if (!ok) result.put("reason", "Not enough free storage on this phone.");
+                call.resolve(result);
+            } catch (Exception e) {
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                call.resolve(result);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadBegin(PluginCall call) {
+        long size = Math.max(0L, Math.round(call.getDouble("size", 0.0)));
+        files.execute(() -> {
+            try {
+                if (!hasStorageFor(size)) {
+                    call.reject("Not enough free storage on this phone.");
+                    return;
+                }
                 File dir = new File(getContext().getCacheDir(), "incoming");
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("mkdir");
                 String token = UUID.randomUUID().toString();

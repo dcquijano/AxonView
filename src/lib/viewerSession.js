@@ -63,15 +63,15 @@ export function createViewerSession({
       authenticated: false,
       playing: false,
       interrupted: false,
-      timeout(ms, reason) {
+      timeout(ms, reason, networkFailure = false) {
         if (!attempt.isCurrent()) return;
         clearTimeout(attempt.deadline);
-        attempt.deadline = setTimeout(() => attempt.fail(reason), ms);
+        attempt.deadline = setTimeout(() => attempt.fail(reason, networkFailure), ms);
       },
       approve() {
         if (!attempt.isCurrent() || attempt.authenticated) return;
         attempt.authenticated = true;
-        attempt.timeout(15000, 'No video received. Ask the host to check screen sharing and try again.');
+        attempt.timeout(15000, 'No video received. Ask the host to check screen sharing and try again.', attempt.isRetry);
       },
       firstFrame() {
         if (!attempt.isCurrent() || !attempt.authenticated || attempt.playing) return;
@@ -107,7 +107,7 @@ export function createViewerSession({
       },
     };
     current = attempt;
-    attempt.timeout(15000, 'Connection timed out. Check the device address and network, then try again.');
+    attempt.timeout(15000, 'Connection timed out. Check the device address and network, then try again.', attempt.isRetry);
     try {
       Promise.resolve(open(attempt)).catch((err) => attempt.fail(err?.message || 'Unable to connect.'));
     } catch (err) {

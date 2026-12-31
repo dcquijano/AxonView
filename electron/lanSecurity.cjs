@@ -120,7 +120,7 @@ function isAllowedOrigin(origin) {
     if (u.protocol === 'capacitor:' || u.protocol === 'ionic:') return true;
     if (
       u.protocol === 'https:' &&
-      (host === 'axonview.vercel.app' ||
+      (host === 'axon-view.vercel.app' ||
         host.endsWith('.axonview.app') ||
         host === 'veloxdesk.vercel.app' ||
         host.endsWith('.veloxdesk.app'))

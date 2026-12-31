@@ -1111,6 +1111,16 @@ function registerIpcHandlers() {
     return { ok: true, count: endpoint.sendFiles(paths) };
   });
 
+  ipcMain.handle('rd:file-accept', (_e, channel, id) => {
+    const endpoint = fileEndpointFor(channel);
+    return endpoint && typeof id === 'string' ? endpoint.accept(id) : false;
+  });
+
+  ipcMain.handle('rd:file-decline', (_e, channel, id) => {
+    const endpoint = fileEndpointFor(channel);
+    return Boolean(endpoint && typeof id === 'string' && endpoint.decline(id));
+  });
+
   ipcMain.handle('rd:file-cancel', (_e, channel, id) => {
     const endpoint = fileEndpointFor(channel);
     return Boolean(endpoint && typeof id === 'string' && endpoint.cancel(id));

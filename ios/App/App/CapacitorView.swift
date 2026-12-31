@@ -26,6 +26,7 @@ public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setKeepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkStorage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadAppend", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadFinish", returnType: CAPPluginReturnPromise),
@@ -79,8 +80,44 @@ public class VeloxDevicePlugin: CAPPlugin, CAPBridgedPlugin {
         return url
     }
 
-    @objc func downloadBegin(_ call: CAPPluginCall) {
+    private static let storageHeadroomBytes: Int64 = 64 * 1024 * 1024
+
+    private func availableStorageBytes() -> Int64? {
+        let docs = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                appropriateFor: nil, create: true)
+        if let values = try? docs?.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let capacity = values.volumeAvailableCapacityForImportantUsage {
+            return capacity
+        }
+        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+           let free = attrs[.systemFreeSize] as? NSNumber {
+            return free.int64Value
+        }
+        return nil
+    }
+
+    @objc func checkStorage(_ call: CAPPluginCall) {
+        let size = Int64(max(0, call.getDouble("size") ?? 0))
         queue.async {
+            guard let available = self.availableStorageBytes() else {
+                call.resolve(["ok": true])
+                return
+            }
+            let ok = available >= size + Self.storageHeadroomBytes
+            var payload: [String: Any] = ["ok": ok, "availableBytes": available]
+            if !ok { payload["reason"] = "Not enough free storage on this phone." }
+            call.resolve(payload)
+        }
+    }
+
+    @objc func downloadBegin(_ call: CAPPluginCall) {
+        let size = Int64(max(0, call.getDouble("size") ?? 0))
+        queue.async {
+            if let available = self.availableStorageBytes(),
+               available < size + Self.storageHeadroomBytes {
+                call.reject("Not enough free storage on this phone.")
+                return
+            }
             let token = UUID().uuidString
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(token + ".part")
             guard FileManager.default.createFile(atPath: url.path, contents: nil) else {

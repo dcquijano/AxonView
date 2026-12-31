@@ -59,6 +59,61 @@ const fire = (target, type, x, y, id = 1) => {
   target.dispatchEvent(event);
 };
 
+test('touchpad releases the held mouse button when switching from drag to pinch/scroll', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0;
+  const video = fakeVideo();
+  const sent = [];
+  let cursor = { nx: 0.5, ny: 0.5 };
+  const cleanup = bindTouchpad(video, {
+    send: e => sent.push(e), getCursor: () => cursor, setCursor: c => { cursor = c; }, now: () => clock,
+    onPinch() {},
+  });
+  t.after(cleanup);
+  // Tap once, then quickly touch down again to begin tap-and-drag.
+  fire(video, 'pointerdown', 100, 100, 1);
+  clock = 60;
+  fire(video, 'pointerup', 100, 100, 1);
+  clock = 150;
+  fire(video, 'pointerdown', 102, 100, 1);
+  // Second finger lands to pinch/scroll while dragging.
+  clock = 200;
+  fire(video, 'pointerdown', 160, 100, 2);
+  const downs = sent.filter(e => e.kind === 'mousedown' && e.button === 0).length;
+  const ups = sent.filter(e => e.kind === 'mouseup' && e.button === 0).length;
+  assert.equal(downs, 2);
+  assert.equal(ups, 2, 'must release left button when second finger begins two-finger gesture');
+  fire(video, 'pointerup', 102, 100, 1);
+  fire(video, 'pointerup', 160, 100, 2);
+});
+
+test('cancelled two-finger touchpad gesture never triggers a right-click', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0;
+  const video = fakeVideo();
+  const sent = [];
+  let cursor = { nx: 0.5, ny: 0.5 };
+  const cleanup = bindTouchpad(video, {
+    send: e => sent.push(e), getCursor: () => cursor, setCursor: c => { cursor = c; }, now: () => clock,
+  });
+  t.after(cleanup);
+  fire(video, 'pointerdown', 80, 80, 1);
+  fire(video, 'pointerdown', 120, 80, 2);
+  clock = 60;
+  fire(video, 'pointercancel', 80, 80, 1);
+  fire(video, 'pointerup', 120, 80, 2);
+  assert.ok(!sent.some(e => e.button === 2), 'pointercancel must suppress right-click');
+
+  sent.length = 0;
+  clock = 1000;
+  fire(video, 'pointerdown', 80, 80, 1);
+  fire(video, 'pointerdown', 120, 80, 2);
+  clock = 1050;
+  fire(video, 'lostpointercapture', 120, 80, 2);
+  fire(video, 'pointerup', 80, 80, 1);
+  assert.ok(!sent.some(e => e.button === 2), 'lostpointercapture must suppress right-click');
+});
+
 test('touchpad moves the cursor relatively, taps click in place and two-finger tap right-clicks', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let clock = 0;
@@ -130,10 +185,10 @@ test('saved computers keep IDs and names only, never a PIN', () => {
 
 test('pairing links carry the ID and LAN address but drop any PIN', () => {
   const link = buildPairingLink({ id: '450 280 166', lanHost: '192.168.8.170', lanPort: 47890 });
-  assert.equal(link, 'https://axonview.vercel.app/?connect=450280166&lan=192.168.8.170%3A47890');
+  assert.equal(link, 'https://axon-view.vercel.app/?connect=450280166&lan=192.168.8.170%3A47890');
   assert.deepEqual(parsePairingLink(link), { id: '450280166', lanHost: '192.168.8.170', lanPort: '47890' });
   assert.deepEqual(parsePairingLink('450 280 166'), { id: '450280166' });
-  assert.deepEqual(parsePairingLink('https://axonview.vercel.app/?connect=450280166&pin=123456'), { id: '450280166' });
+  assert.deepEqual(parsePairingLink('https://axon-view.vercel.app/?connect=450280166&pin=123456'), { id: '450280166' });
   assert.equal(parsePairingLink('javascript:alert(1)'), null);
   assert.equal(parsePairingLink('https://example.com/?connect=12'), null);
   assert.equal(parsePairingLink('file:///C:/app/index.html'), null);
@@ -225,6 +280,40 @@ test('a network change replaces a stalled stream without waiting for the ICE tim
   assert.deepEqual(events, ['open', 'close', 'retry']);
 });
 
+test('a retry attempt timing out continues through all remaining retries', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const events = [];
+  const session = createViewerSession({
+    open: () => events.push('open'),
+    close: () => events.push('close'),
+    onConnected: () => events.push('connected'),
+    onRetry: n => events.push('retry' + n),
+    onFailure: r => events.push(r),
+    maxRetries: 3,
+    retryDelay: () => 1000,
+  });
+  session.start();
+  session.current.approve();
+  session.current.firstFrame();
+  session.current.mediaState('failed');
+  // Retry 1 starts and hangs until its 15s connection timeout fires.
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(15000);
+  // Retry 2 starts, authenticates, and hangs waiting for the first frame.
+  t.mock.timers.tick(1000);
+  session.current.approve();
+  t.mock.timers.tick(15000);
+  // Retry 3 starts and times out, ending recovery cleanly.
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(15000);
+  assert.deepEqual(events, [
+    'open', 'connected', 'close', 'retry1',
+    'open', 'close', 'retry2',
+    'open', 'close', 'retry3',
+    'open', 'close', 'Connection timed out. Check the device address and network, then try again.',
+  ]);
+});
+
 test('phones stream received chunks to native storage and ACK only after each write', async () => {
   const sent = [];
   const writes = [];
@@ -239,6 +328,8 @@ test('phones stream received chunks to native storage and ACK only after each wr
   });
   receiver.handleMessage({ type: 'file-offer', id: 'abc', name: '../photo.jpg', size: 7 });
   await new Promise(r => setImmediate(r));
+  assert.equal(sent.length, 0, 'waits for Accept before replying file-accept');
+  await receiver.accept('abc');
   assert.equal(sent[0].type, 'file-accept');
   receiver.handleMessage({ type: 'file-chunk', id: 'abc', index: 0, data: Buffer.from('abc').toString('base64') });
   receiver.handleMessage({ type: 'file-chunk', id: 'abc', index: 1, data: Buffer.from('defg').toString('base64') });
@@ -265,6 +356,7 @@ test('a failed native write declines the rest of the file and discards the parti
   });
   receiver.handleMessage({ type: 'file-offer', id: 'f1', name: 'big.bin', size: 3 });
   await new Promise(r => setImmediate(r));
+  await receiver.accept('f1');
   receiver.handleMessage({ type: 'file-chunk', id: 'f1', index: 0, data: 'YWJj' });
   await new Promise(r => setTimeout(r, 10));
   assert.equal(sent.at(-1).type, 'file-done');

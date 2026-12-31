@@ -1,6 +1,6 @@
 // QR pairing links carry only the host's Internet ID and optional LAN address.
 // The session PIN is never encoded: it must still be shared separately.
-export const PAIRING_URL = 'https://axonview.vercel.app/';
+export const PAIRING_URL = 'https://axon-view.vercel.app/';
 
 const HOST_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/i;
 

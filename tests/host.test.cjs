@@ -75,6 +75,8 @@ async function mountHost(t, mode) {
     reserveInternet: async () => true,
     releaseInternet: () => { host.ended++; },
     disconnectViewer: () => { host.ended++; },
+    setRemoteControl: async enabled => ({ pin: '123456', requireApproval: false, allowRemoteControl: enabled }),
+    clearAnnotations() {},
     hostSendSignal() {},
   }, { get(obj, key) {
     if (String(key).startsWith('on')) return cb => { ipc[key] = cb; return () => delete ipc[key]; };
@@ -194,7 +196,8 @@ async function mountHost(t, mode) {
   host.connect = async () => {
     if (mode === 'LAN') ipc.onHostViewerJoined({ name: 'Viewer' });
     else {
-      const conn = Object.assign(new EventEmitter(), { open: true, peer: 'viewer', send() {}, close() {} });
+      host.sent = [];
+      const conn = Object.assign(new EventEmitter(), { open: true, peer: 'viewer', send: msg => host.sent.push(msg), close() {} });
       host.peer.emit('connection', conn);
       conn.emit('data', { type: 'auth', pin: '123456' });
     }
@@ -234,6 +237,21 @@ test('relay settings apply to the running Internet host without re-registering i
   await host.render();
   assert.equal(host.peer, original, 'the Internet ID stays registered');
   assert.ok(original.options.config.iceServers.some(s => s.urls === 'turn:relay.example.com:3478'));
+});
+
+test('toggling annotations keeps remote control status synced after host toggles control', async t => {
+  const host = await mountHost(t, 'Internet');
+  await host.connect();
+  const controlSwitch = host.ui.find(el => el.props?.label === 'Full control');
+  const annotateSwitch = host.ui.find(el => el.props?.label === 'Allow screen annotations');
+  await controlSwitch.props.onChange(false);
+  await host.render();
+  host.sent.length = 0;
+  annotateSwitch.props.onChange(false);
+  const meta = host.sent.find(m => m.type === 'source-meta');
+  assert.ok(meta, 're-sent source metadata');
+  assert.equal(meta.annotations, false);
+  assert.equal(meta.allowRemoteControl, false, 'must not revert to stale allowRemoteControl=true');
 });
 
 test('cancelling while the viewer module loads prevents a late connection', async t => {

@@ -31,7 +31,7 @@ import { CURSOR_SIZES, loadSessionSettings, saveSessionSettings } from '../lib/s
 import { createHaptics } from '../lib/haptics';
 import { buildPairingLink, parsePairingLink } from '../lib/pairingLink';
 import { createKeepAwake } from '../lib/keepAwake';
-import { createNativeFileSink } from '../lib/mobileFiles';
+import { checkPhoneStorage, createNativeFileSink } from '../lib/mobileFiles';
 import { nativeDeviceName } from '../lib/deviceName';
 import SetupGuide from './SetupGuide';
 import LanPairing from './LanPairing';
@@ -355,13 +355,25 @@ export default function RemoteDesktopWorkspace() {
 
   // Changes from the Windows tray and the workspace must reach phone viewers alike.
   useEffect(() => {
+    const source = sourcesRef.current.find(s => s.id === selectedSourceIdRef.current);
+    const allowed = Boolean(source?.kind === 'screen' && source?.bounds && hostInfo?.allowRemoteControl);
+    if (lastMetaRef.current) lastMetaRef.current.allowRemoteControl = allowed;
     const conn = internetHostConnRef.current;
     if (conn?.open && internetHostViewer) {
-      conn.send({ type: 'host-control-state', allowRemoteControl: Boolean(hostInfo?.allowRemoteControl) });
+      conn.send({ type: 'host-control-state', allowRemoteControl: allowed });
     }
   }, [hostInfo?.allowRemoteControl, internetHostViewer]);
 
+  const seenIncomingFileRef = useRef(new Set());
   const applyFileEvent = useCallback((evt) => {
+    if (evt.status === 'awaiting-approval' && evt.direction === 'receive') {
+      const key = `${evt.channel}:${evt.id}`;
+      if (!seenIncomingFileRef.current.has(key)) {
+        seenIncomingFileRef.current.add(key);
+        playNotificationChime();
+        api?.notify?.('Incoming File', `${evt.name} is waiting for your approval.`);
+      }
+    }
     setFileTransfers((prev) => {
       const index = prev.findIndex((t) => t.id === evt.id && t.channel === evt.channel);
       if (index < 0) return [evt, ...prev].slice(0, 40);
@@ -369,7 +381,7 @@ export default function RemoteDesktopWorkspace() {
       next[index] = { ...prev[index], ...evt };
       return next;
     });
-  }, []);
+  }, [api]);
 
   const applyChatEvent = useCallback((msg) => {
     if (!msg?.id || !msg?.text) return;
@@ -395,6 +407,8 @@ export default function RemoteDesktopWorkspace() {
         emit: (evt) => applyFileEvent({ ...evt, channel: 'viewer' }),
         // Phone apps stream incoming files to native storage through VeloxDevice.
         canReceive: () => !isNativeMobile || Boolean(nativeSinkRef.current),
+        requireApproval: true,
+        checkStorage: isNativeMobile && VeloxDevice ? (size) => checkPhoneStorage(VeloxDevice, size) : null,
         createSink: isNativeMobile ? nativeSinkRef.current : null,
       });
     }
@@ -412,6 +426,8 @@ export default function RemoteDesktopWorkspace() {
         },
         emit: (evt) => applyFileEvent({ ...evt, channel: 'viewer' }),
         canReceive: () => (!isNativeMobile || Boolean(nativeSinkRef.current)) && hostInfoRef.current?.allowFileTransfer !== false,
+        requireApproval: true,
+        checkStorage: isNativeMobile && VeloxDevice ? (size) => checkPhoneStorage(VeloxDevice, size) : null,
         createSink: isNativeMobile ? nativeSinkRef.current : null,
         chunkSize: INTERNET_CHUNK_SIZE,
       });
@@ -1321,7 +1337,7 @@ export default function RemoteDesktopWorkspace() {
     if (!attempt.isCurrent()) return;
     const ws = new WebSocket(url);
     webWsRef.current = ws;
-    attempt.timeout(10000, 'Could not reach the PC. Check its LAN address and network connection.');
+    attempt.timeout(10000, 'Could not reach the PC. Check its LAN address and network connection.', attempt.isRetry);
     ws.onopen = () => {
       if (attempt.isCurrent()) ws.send(JSON.stringify(viewerAuth()));
     };
@@ -1600,7 +1616,12 @@ export default function RemoteDesktopWorkspace() {
   };
   const resendSourceMeta = (patch) => {
     if (!lastMetaRef.current || !sharing.current) return;
-    const meta = { ...lastMetaRef.current, ...patch };
+    const source = sourcesRef.current.find(s => s.id === selectedSourceIdRef.current);
+    const meta = {
+      ...lastMetaRef.current,
+      ...patch,
+      allowRemoteControl: Boolean(source?.kind === 'screen' && source?.bounds && hostInfoRef.current?.allowRemoteControl),
+    };
     lastMetaRef.current = meta;
     if (internetOwner.current) {
       if (internetHostConnRef.current?.open) internetHostConnRef.current.send(meta);
@@ -2047,8 +2068,11 @@ export default function RemoteDesktopWorkspace() {
     viewerName: activeHostViewer && !switching ? activeHostViewer.name : '',
   });
   const activeTransferCount = fileTransfers.filter((t) =>
-    ['queued', 'pending', 'active'].includes(t.status)
+    ['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status)
   ).length;
+  const pendingIncomingFile = fileTransfers.find(
+    (t) => t.direction === 'receive' && t.status === 'awaiting-approval'
+  );
 
   useEffect(() => {
     const incomingCount = chatMessages.filter((m) => !m.self).length;
@@ -2122,20 +2146,29 @@ export default function RemoteDesktopWorkspace() {
       getWebFiles().sendFiles(files);
     }
   };
+  const endpointForTransfer = (t) => {
+    if (t.channel === 'viewer' && viewerTransportRef.current === 'internet') return internetViewerFilesRef.current;
+    if (t.channel === 'host' && hostUsesInternet) return internetHostFilesRef.current;
+    return api ? null : webFilesRef.current;
+  };
+  const handleAcceptFile = (t) => {
+    const endpoint = endpointForTransfer(t);
+    if (endpoint) endpoint.accept(t.id);
+    else if (api) api.acceptFile?.(t.channel, t.id);
+  };
+  const handleDeclineFile = (t) => {
+    const endpoint = endpointForTransfer(t);
+    if (endpoint) endpoint.decline(t.id);
+    else if (api) api.declineFile?.(t.channel, t.id);
+  };
   const handleCancelFile = (t) => {
-    if (t.channel === 'viewer' && viewerTransportRef.current === 'internet') {
-      internetViewerFilesRef.current?.cancel(t.id);
-    } else if (t.channel === 'host' && hostUsesInternet) {
-      internetHostFilesRef.current?.cancel(t.id);
-    } else if (api) {
-      api.cancelFile(t.channel, t.id);
-    } else {
-      webFilesRef.current?.cancel(t.id);
-    }
+    const endpoint = endpointForTransfer(t);
+    if (endpoint) endpoint.cancel(t.id);
+    else if (api) api.cancelFile(t.channel, t.id);
   };
   const handleClearFinished = () =>
     setFileTransfers((prev) =>
-      prev.filter((t) => ['queued', 'pending', 'active'].includes(t.status))
+      prev.filter((t) => ['queued', 'pending', 'awaiting-approval', 'active', 'saving'].includes(t.status))
     );
 
   const handleSendChat = async (text) => {
@@ -2845,6 +2878,8 @@ export default function RemoteDesktopWorkspace() {
           route={fileRoute}
           isNativeMobile={isNativeMobile}
           onBrowse={fileRoute.useNativePicker ? () => api.pickAndSendFiles(activeFileTarget) : undefined}
+          onAccept={handleAcceptFile}
+          onDecline={handleDeclineFile}
           onCancel={handleCancelFile}
           onReveal={(p) => api?.revealFile(p)}
           onOpenFolder={() => api?.openReceivedFolder()}
@@ -2888,6 +2923,48 @@ export default function RemoteDesktopWorkspace() {
       </ToolModal>
 
       {/* Incoming Connection Accept / Reject Modal */}
+      {pendingIncomingFile && openToolModal !== 'files' && (
+        <div
+          className="fixed bottom-4 right-4 z-50 w-[min(calc(100vw-2rem),22rem)] rounded-2xl bg-white border border-indigo-200 shadow-2xl p-4 space-y-3"
+          role="alertdialog"
+          aria-labelledby="incoming-file-title"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+              <FileUp className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 id="incoming-file-title" className="text-sm font-bold text-slate-900">Incoming file</h3>
+              <p className="text-xs text-slate-600 truncate" title={pendingIncomingFile.name}>
+                {pendingIncomingFile.name}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {pendingIncomingFile.size > 0
+                  ? `${(pendingIncomingFile.size / (1024 * 1024) >= 1
+                    ? `${(pendingIncomingFile.size / (1024 * 1024)).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(pendingIncomingFile.size / 1024))} KB`)}`
+                  : '0 B'} · Accept only if you expect this file.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => handleDeclineFile(pendingIncomingFile)}
+              className="py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold cursor-pointer"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAcceptFile(pendingIncomingFile)}
+              className="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              Accept
+            </button>
+          </div>
+        </div>
+      )}
       <QrScanner open={showQrScanner} onClose={() => setShowQrScanner(false)} onResult={applyPairing} />
       {isElectron && (
         <PairingQr open={showHostQr} onClose={() => setShowHostQr(false)}

@@ -30,6 +30,22 @@ const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
 const MAX_ACTIVE_RECEIVES = 4;
 const MAX_FILES_PER_BATCH = 100;
 const PROGRESS_INTERVAL_MS = 120;
+const STORAGE_HEADROOM_BYTES = 64 * 1024 * 1024;
+
+async function defaultCheckStorage(dir, size) {
+  if (typeof fs.promises.statfs !== 'function') return { ok: true };
+  try {
+    await fs.promises.mkdir(dir, { recursive: true });
+    const stats = await fs.promises.statfs(dir);
+    const available = Number(stats.bavail) * Number(stats.bsize);
+    if (Number.isFinite(available) && available < size + STORAGE_HEADROOM_BYTES) {
+      return { ok: false, reason: 'Not enough free disk space on the receiving device' };
+    }
+  } catch {
+    // Allow transfer when statfs is unsupported on the target filesystem.
+  }
+  return { ok: true };
+}
 
 function sanitizeFileName(name) {
   let base = path.basename(String(name || '').replace(/\\/g, '/'));
@@ -78,12 +94,16 @@ class FileTransferEndpoint {
    * @param {(evt: object) => void} opts.emit     progress / status updates for the UI
    * @param {() => string} opts.getSaveDir        folder for received files
    * @param {() => boolean} opts.isReceiveAllowed
+   * @param {boolean} [opts.requireApproval]
+   * @param {(dir: string, size: number) => Promise<{ok: boolean, reason?: string}>} [opts.checkStorage]
    */
-  constructor({ send, emit, getSaveDir, isReceiveAllowed }) {
+  constructor({ send, emit, getSaveDir, isReceiveAllowed, requireApproval = true, checkStorage = defaultCheckStorage }) {
     this.sendRaw = send;
     this.emit = emit;
     this.getSaveDir = getSaveDir;
     this.isReceiveAllowed = isReceiveAllowed;
+    this.requireApproval = requireApproval;
+    this.checkStorage = checkStorage;
     this.transfers = new Map();
   }
 
@@ -279,6 +299,62 @@ class FileTransferEndpoint {
 
   // ---------------------------------------------------------------- receiving
 
+  async _activateReceive(t) {
+    if (!t || t.finished || t.direction !== 'receive') return false;
+    const reject = (reason) => this._send({ type: 'file-reject', id: t.id, reason });
+    if (!this.isReceiveAllowed()) {
+      const reason = 'File transfer is turned off on the receiving device';
+      reject(reason);
+      this._finish(t, 'rejected', reason);
+      return false;
+    }
+    try {
+      const dir = this.getSaveDir();
+      await fs.promises.mkdir(dir, { recursive: true });
+      const space = this.checkStorage ? await this.checkStorage(dir, t.size) : { ok: true };
+      if (t.finished) return false;
+      if (space && space.ok === false) {
+        const reason = space.reason || 'Not enough free disk space on the receiving device';
+        reject(reason);
+        this._finish(t, 'error', reason);
+        return false;
+      }
+      const { handle, fullPath, fileName } = await createUniqueFile(dir, t.name);
+      if (t.finished) {
+        await handle.close().catch(() => {});
+        await fs.promises.unlink(fullPath).catch(() => {});
+        return false;
+      }
+      t.handle = handle;
+      t.savedPath = fullPath;
+      t.name = fileName;
+      t.status = 'active';
+      this._send({ type: 'file-accept', id: t.id });
+      this._publish(t, true);
+      return true;
+    } catch (err) {
+      reject(friendlyError(err));
+      this._finish(t, 'error', friendlyError(err));
+      return false;
+    }
+  }
+
+  async accept(id) {
+    const t = this.transfers.get(id);
+    if (!t || t.direction !== 'receive' || t.status !== 'awaiting-approval' || t.finished) return false;
+    t.status = 'pending';
+    this._publish(t, true);
+    return this._activateReceive(t);
+  }
+
+  decline(id, reason = 'The receiving device declined the file') {
+    const t = this.transfers.get(id);
+    if (!t || t.direction !== 'receive' || t.status !== 'awaiting-approval' || t.finished) return false;
+    this._send({ type: 'file-reject', id: t.id, reason });
+    this._finish(t, 'rejected', reason);
+    return true;
+  }
+
   async _onOffer(msg) {
     const id = msg.id;
     const reject = (reason) => this._send({ type: 'file-reject', id, reason });
@@ -302,25 +378,20 @@ class FileTransferEndpoint {
     }
 
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
-    try {
-      const dir = this.getSaveDir();
-      await fs.promises.mkdir(dir, { recursive: true });
-      const { handle, fullPath, fileName } = await createUniqueFile(dir, t.name);
-      if (t.finished) {
-        await handle.close().catch(() => {});
-        await fs.promises.unlink(fullPath).catch(() => {});
-        return;
-      }
-      t.handle = handle;
-      t.savedPath = fullPath;
-      t.name = fileName;
-      t.status = 'active';
-      this._send({ type: 'file-accept', id });
+    if (this.requireApproval) {
+      t.status = 'awaiting-approval';
       this._publish(t, true);
-    } catch (err) {
-      reject(friendlyError(err));
-      this._finish(t, 'error', friendlyError(err));
+      if (this.checkStorage) {
+        const space = await this.checkStorage(this.getSaveDir(), size).catch(() => ({ ok: true }));
+        if (!t.finished && t.status === 'awaiting-approval' && space && space.ok === false) {
+          const reason = space.reason || 'Not enough free disk space on the receiving device';
+          reject(reason);
+          this._finish(t, 'error', reason);
+        }
+      }
+      return;
     }
+    await this._activateReceive(t);
   }
 
   _onChunk(msg) {

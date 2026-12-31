@@ -74,6 +74,12 @@ export function bindTouchpad(video, {
     sendNow({ kind: 'mousedown', ...getCursor(), button });
     send({ kind: 'mouseup', button });
   }
+  function releaseDrag() {
+    if (!dragging) return;
+    dragging = false;
+    sendNow({ kind: 'mouseup', button: 0 });
+    lastTapEnd = -Infinity;
+  }
   const pair = () => {
     const [a, b] = fingers.values();
     return { mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, dist: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
@@ -93,8 +99,14 @@ export function bindTouchpad(video, {
         sendNow({ kind: 'mousedown', ...getCursor(), button: 0 });
       }
     } else if (fingers.size === 2) {
+      // Switching from a tap-drag to pinch or two-finger scroll must release the button.
+      releaseDrag();
       const p = pair();
-      two = { ...p, start: p, at: now(), kind: null, moved: false };
+      two = { ...p, start: p, at: now(), kind: null, moved: false, cancelled: false };
+      one = null;
+    } else if (fingers.size > 2) {
+      releaseDrag();
+      if (two) two.cancelled = true;
       one = null;
     }
   }
@@ -137,18 +149,19 @@ export function bindTouchpad(video, {
     if (!fingers.delete(e.pointerId)) return;
     const t = now();
     if (two) {
+      if (e.type !== 'pointerup') two.cancelled = true;
       if (fingers.size === 0) {
-        if (!two.moved && t - two.at < TAP_MS + 80) click(2);
+        if (!two.cancelled && !two.moved && t - two.at < TAP_MS + 80) click(2);
         two = null;
+        lastTapEnd = -Infinity;
+        lastTapPoint = null;
       }
       return;
     }
     if (!one || one.id !== e.pointerId) return;
     const tapped = e.type === 'pointerup' && !one.moved && t - one.at < TAP_MS;
     if (dragging) {
-      dragging = false;
-      sendNow({ kind: 'mouseup', button: 0 });
-      lastTapEnd = -Infinity;
+      releaseDrag();
     } else if (tapped) {
       const mode = getMode();
       const button = mode === 'double' || !mode ? 0 : mode;

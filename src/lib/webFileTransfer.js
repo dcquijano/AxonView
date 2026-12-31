@@ -8,6 +8,7 @@ const WINDOW = 8;
 export const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
 // Each incoming WebFileTransfer is held in memory until download.
 export const MAX_RECEIVE_BYTES = 512 * 1024 * 1024;
+const STORAGE_HEADROOM_BYTES = 64 * 1024 * 1024;
 const PROGRESS_INTERVAL_MS = 120;
 const MAX_FILES_PER_BATCH = 100;
 
@@ -86,6 +87,8 @@ export class WebFileTransfer {
    * @param {(msg: object) => boolean} opts.send
    * @param {(evt: object) => void} opts.emit
    * @param {() => boolean} [opts.canReceive]
+   * @param {boolean} [opts.requireApproval]
+   * @param {(size: number) => Promise<{ok: boolean, reason?: string}>} [opts.checkStorage]
    * @param {(blob: Blob, name: string) => void} [opts.save]
    * @param {(info: {id: string, name: string, size: number}) => Promise<object>} [opts.createSink]
    *   Streams incoming chunks to storage (used by the phone apps) instead of memory.
@@ -94,6 +97,8 @@ export class WebFileTransfer {
     send,
     emit,
     canReceive = () => true,
+    requireApproval = true,
+    checkStorage = null,
     save = triggerDownload,
     createSink = null,
     chunkSize = CHUNK_SIZE,
@@ -101,6 +106,8 @@ export class WebFileTransfer {
     this.sendRaw = send;
     this.emit = emit;
     this.canReceive = canReceive;
+    this.requireApproval = requireApproval;
+    this.checkStorage = checkStorage;
     this.save = save;
     this.createSink = createSink;
     this.chunkSize = chunkSize;
@@ -282,6 +289,75 @@ export class WebFileTransfer {
     }
   }
 
+  async _verifyStorage(size) {
+    if (!this.checkStorage) return { ok: true };
+    try {
+      const res = await this.checkStorage(size);
+      if (res === false) return { ok: false, reason: 'Not enough free storage on the receiving device' };
+      if (res && typeof res === 'object' && res.ok === false) {
+        return { ok: false, reason: res.reason || 'Not enough free storage on the receiving device' };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err?.message || 'Could not check free storage on the receiving device' };
+    }
+  }
+
+  async _activateReceive(t) {
+    if (!t || t.finished || t.direction !== 'receive') return false;
+    if (!this.canReceive()) {
+      const reason = 'The other device cannot receive files in this session';
+      this._send({ type: 'file-reject', id: t.id, reason });
+      this._finish(t, 'rejected', reason);
+      return false;
+    }
+    const space = await this._verifyStorage(t.size);
+    if (t.finished) return false;
+    if (!space.ok) {
+      this._send({ type: 'file-reject', id: t.id, reason: space.reason });
+      this._finish(t, 'error', space.reason);
+      return false;
+    }
+    t.status = 'active';
+    if (this.createSink) {
+      t.announced = 0;
+      t.queue = Promise.resolve();
+      try {
+        const sink = await this.createSink({ id: t.id, name: t.name, size: t.size });
+        t.sink = sink;
+        if (t.finished) {
+          sink?.abort?.();
+          return false;
+        }
+      } catch (err) {
+        if (t.finished) return false;
+        const reason = err?.message || 'The receiving device could not store the file';
+        this._send({ type: 'file-reject', id: t.id, reason });
+        this._finish(t, 'error', reason);
+        return false;
+      }
+    }
+    this._send({ type: 'file-accept', id: t.id });
+    this._publish(t, true);
+    return true;
+  }
+
+  async accept(id) {
+    const t = this.transfers.get(id);
+    if (!t || t.direction !== 'receive' || t.status !== 'awaiting-approval' || t.finished) return false;
+    t.status = 'pending';
+    this._publish(t, true);
+    return this._activateReceive(t);
+  }
+
+  decline(id, reason = 'The receiving device declined the file') {
+    const t = this.transfers.get(id);
+    if (!t || t.direction !== 'receive' || t.status !== 'awaiting-approval' || t.finished) return false;
+    this._send({ type: 'file-reject', id: t.id, reason });
+    this._finish(t, 'rejected', reason);
+    return true;
+  }
+
   _onOffer(msg) {
     const id = msg.id;
     const reject = (reason) => this._send({ type: 'file-reject', id, reason });
@@ -300,29 +376,21 @@ export class WebFileTransfer {
       return;
     }
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
-    t.status = 'active';
-    if (this.createSink) {
-      t.announced = 0;
-      t.queue = Promise.resolve()
-        .then(() => this.createSink({ id, name: t.name, size }))
-        .then((sink) => {
-          t.sink = sink;
-          if (t.finished) {
-            sink?.abort?.();
-            return;
+    if (this.requireApproval) {
+      t.status = 'awaiting-approval';
+      this._publish(t, true);
+      if (this.checkStorage) {
+        this._verifyStorage(size).then((space) => {
+          if (t.finished || t.status !== 'awaiting-approval') return;
+          if (!space.ok) {
+            reject(space.reason);
+            this._finish(t, 'error', space.reason);
           }
-          this._send({ type: 'file-accept', id });
-          this._publish(t, true);
-        })
-        .catch((err) => {
-          if (t.finished) return;
-          reject(err?.message || 'The receiving device could not store the file');
-          this._finish(t, 'error', err?.message || 'Could not store the file');
         });
+      }
       return;
     }
-    this._send({ type: 'file-accept', id });
-    this._publish(t, true);
+    this._activateReceive(t);
   }
 
   // Chunks are written in order; each ACK waits for its write, which limits
@@ -375,7 +443,7 @@ export class WebFileTransfer {
   }
 
   _onChunk(t, msg) {
-    if (!t || t.direction !== 'receive' || t.finished) return;
+    if (!t || t.direction !== 'receive' || t.finished || t.status !== 'active') return;
     if (t.queue) {
       this._onSinkChunk(t, msg);
       return;
@@ -398,7 +466,7 @@ export class WebFileTransfer {
   }
 
   _onComplete(t) {
-    if (!t || t.direction !== 'receive' || t.finished) return;
+    if (!t || t.direction !== 'receive' || t.finished || t.status !== 'active') return;
     if (t.queue) {
       this._onSinkComplete(t);
       return;

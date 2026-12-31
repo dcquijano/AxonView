@@ -629,7 +629,7 @@ export function QrScanner({ open, onClose, onResult }) {
           <label htmlFor="rd-pair-link" className="vd-caption">Or paste a link or ID</label>
           <span className="vd-field">
             <input id="rd-pair-link" type="text" value={manual} onChange={e => setManual(e.target.value)}
-              placeholder="https://axonview.vercel.app/?connect=…" onKeyDown={e => { if (e.key === 'Enter') submitManual(e); }} />
+              placeholder="https://axon-view.vercel.app/?connect=…" onKeyDown={e => { if (e.key === 'Enter') submitManual(e); }} />
           </span>
           <button type="button" className="vd-cta" onClick={submitManual}>Use</button>
         </div>
