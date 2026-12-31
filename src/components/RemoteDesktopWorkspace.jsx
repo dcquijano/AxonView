@@ -28,6 +28,7 @@ import {
   saveFavorites, savePref, updateFavorite,
 } from '../lib/viewerPrefs';
 import { CURSOR_SIZES, loadSessionSettings, saveSessionSettings } from '../lib/sessionSettings';
+import { normalizePreset, VIDEO_PRESETS } from '../lib/videoMetrics';
 import { createHaptics } from '../lib/haptics';
 import { buildPairingLink, parsePairingLink } from '../lib/pairingLink';
 import { createKeepAwake } from '../lib/keepAwake';
@@ -196,8 +197,12 @@ export default function RemoteDesktopWorkspace() {
   const shareAudioRef = useRef(shareAudio);
   const [allowAnnotations, setAllowAnnotations] = useState(() => loadPref('veloxdesk.allowAnnotations', true) !== false);
   const allowAnnotationsRef = useRef(allowAnnotations);
+  const [allow60Fps, setAllow60Fps] = useState(() => Boolean(loadPref('veloxdesk.allow60Fps', false)));
+  const allow60FpsRef = useRef(allow60Fps);
+  const [supports60Fps, setSupports60Fps] = useState(false);
   const hostAudioTrackRef = useRef(null);
   const hostQualityRef = useRef('auto');
+  const hostPrefer60Ref = useRef(false);
   const lastMetaRef = useRef(null);
   const [displayRequest, setDisplayRequest] = useState(null);
   const displayRequestRef = useRef(null);
@@ -671,6 +676,7 @@ export default function RemoteDesktopWorkspace() {
                   setRemoteAllowsControl(Boolean(meta.allowRemoteControl));
                   setRemoteAudio(Boolean(meta.audio));
                   setRemoteAnnotations(Boolean(meta.annotations));
+                  setSupports60Fps(Boolean(meta.supports60Fps));
                 }
               } catch {
                 // Ignore malformed metadata.
@@ -748,7 +754,10 @@ export default function RemoteDesktopWorkspace() {
     let next;
     try {
       const { source, stream, track, audioTrack } = await openSelectedSource(
-        sourcesRef.current, id, navigator.mediaDevices, { audio: api?.platform === 'win32' });
+        sourcesRef.current, id, navigator.mediaDevices, {
+          audio: api?.platform === 'win32',
+          maxFrameRate: allow60FpsRef.current ? 60 : 30,
+        });
       next = stream;
       if (!current()) return;
       if (audioTrack) audioTrack.enabled = shareAudioRef.current;
@@ -760,6 +769,7 @@ export default function RemoteDesktopWorkspace() {
         allowRemoteControl: Boolean(source.kind === 'screen' && source.bounds && hostInfoRef.current?.allowRemoteControl),
         audio: Boolean(audioTrack && shareAudioRef.current),
         annotations: Boolean(source.kind === 'screen' && source.bounds && allowAnnotationsRef.current),
+        supports60Fps: Boolean(allow60FpsRef.current),
       };
       // Viewers may ask to switch to another display. Only full displays are listed.
       const displays = {
@@ -1281,7 +1291,10 @@ export default function RemoteDesktopWorkspace() {
     setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
     setLinkReady(true);
     onViewerMessageRef.current?.({ ...msg, type: 'auth-ok' });
-    if (lowLatency) sendToHost({ type: 'quality', mode: 'low' });
+    const preset = settingsRef.current.videoPreset || (lowLatency ? 'saver' : 'auto');
+    if (preset !== 'auto' || settingsRef.current.prefer60Fps) {
+      sendToHost({ type: 'quality', mode: preset, prefer60Fps: Boolean(settingsRef.current.prefer60Fps) });
+    }
   };
 
   const viewerAuth = () => ({
@@ -1310,6 +1323,7 @@ export default function RemoteDesktopWorkspace() {
       setRemoteAllowsControl(Boolean(msg.allowRemoteControl));
       setRemoteAudio(Boolean(msg.audio));
       setRemoteAnnotations(Boolean(msg.annotations));
+      setSupports60Fps(Boolean(msg.supports60Fps));
     } else if (typeof msg.type === 'string' && msg.type.startsWith('file-')) {
       const files = connectMode === 'internet' ? getInternetViewerFiles() : getWebFiles();
       files.handleMessage(msg);
@@ -1633,9 +1647,14 @@ export default function RemoteDesktopWorkspace() {
   handleHostExtrasRef.current = (msg) => {
     switch (msg?.type) {
       case 'quality': {
-        const mode = msg.mode === 'low' ? 'low' : 'auto';
+        const mode = normalizePreset(msg.mode);
+        const prefer60Fps = Boolean(msg.prefer60Fps);
         hostQualityRef.current = mode;
-        applyQualityToPeer(hostPcRef.current || internetHostCallRef.current?.peerConnection, mode);
+        hostPrefer60Ref.current = prefer60Fps;
+        applyQualityToPeer(hostPcRef.current || internetHostCallRef.current?.peerConnection, mode, {
+          prefer60Fps,
+          allow60Fps: allow60FpsRef.current,
+        });
         return true;
       }
       case 'display-request': {
@@ -1699,11 +1718,23 @@ export default function RemoteDesktopWorkspace() {
     }
   };
 
-  const toggleLowLatency = (next = !lowLatency) => {
-    setLowLatency(next);
+  const applyVideoPreset = (preset, prefer60Fps = Boolean(settingsRef.current.prefer60Fps)) => {
+    const normalized = normalizePreset(preset);
+    const isSaver = normalized === 'saver';
+    setLowLatency(isSaver);
     setLowLatencyHint(false);
-    savePref('veloxdesk.lowLatency', next);
-    if (viewerStatus === 'connected' || linkReady) sendToHost({ type: 'quality', mode: next ? 'low' : 'auto' });
+    savePref('veloxdesk.lowLatency', isSaver);
+    const nextSettings = { ...settingsRef.current, videoPreset: normalized, prefer60Fps };
+    settingsRef.current = nextSettings;
+    setSettingsState(nextSettings);
+    saveSessionSettings(nextSettings);
+    if (viewerStatus === 'connected' || linkReady) {
+      sendToHost({ type: 'quality', mode: normalized, prefer60Fps });
+    }
+  };
+
+  const toggleLowLatency = (next = !lowLatency) => {
+    applyVideoPreset(next ? 'saver' : 'auto');
   };
 
   const toggleAudio = () => {
@@ -1813,6 +1844,7 @@ export default function RemoteDesktopWorkspace() {
 
   useEffect(() => { shareAudioRef.current = shareAudio; }, [shareAudio]);
   useEffect(() => { allowAnnotationsRef.current = allowAnnotations; }, [allowAnnotations]);
+  useEffect(() => { allow60FpsRef.current = allow60Fps; }, [allow60Fps]);
   useEffect(() => { annotationToolRef.current = annotationTool; }, [annotationTool]);
   useEffect(() => { annotationColorRef.current = annotationColor; }, [annotationColor]);
 
@@ -1826,7 +1858,17 @@ export default function RemoteDesktopWorkspace() {
       setInputMode('direct');
       savePref('veloxdesk.inputMode', 'direct');
       setToolbarCollapsed(true);
-      if (!lowLatency) toggleLowLatency(true);
+      if (next.videoPreset === 'auto') next = { ...next, videoPreset: 'gaming' };
+      settingsRef.current = next;
+      setSettingsState(next);
+      saveSessionSettings(next);
+    }
+    if (next.videoPreset !== previous.videoPreset || next.prefer60Fps !== previous.prefer60Fps) {
+      setLowLatency(next.videoPreset === 'saver');
+      savePref('veloxdesk.lowLatency', next.videoPreset === 'saver');
+      if (viewerStatus === 'connected' || linkReady) {
+        sendToHost({ type: 'quality', mode: next.videoPreset, prefer60Fps: Boolean(next.prefer60Fps) });
+      }
     }
   };
 
@@ -1967,12 +2009,13 @@ export default function RemoteDesktopWorkspace() {
   }, [viewerBusy, isFullscreen]);
   const activeHostViewer = connectedViewer || internetHostViewer;
   useAdaptiveVideo(() => hostPcRef.current || internetHostCallRef.current?.peerConnection, Boolean(activeHostViewer),
-    () => hostQualityRef.current);
+    () => ({ mode: hostQualityRef.current, prefer60Fps: hostPrefer60Ref.current, allow60Fps: allow60FpsRef.current }));
 
   // Reset per-session host options and expire unanswered display requests.
   useEffect(() => {
     if (activeHostViewer) return undefined;
     hostQualityRef.current = 'auto';
+    hostPrefer60Ref.current = false;
     lastMetaRef.current = null;
     hostAudioTrackRef.current = null;
     displayRequestRef.current = null;
@@ -2000,6 +2043,16 @@ export default function RemoteDesktopWorkspace() {
     if (!next) api?.clearAnnotations?.();
     const source = sourcesRef.current.find(s => s.id === selectedSourceIdRef.current);
     resendSourceMeta({ annotations: Boolean(next && source?.kind === 'screen' && source.bounds) });
+  };
+  const toggleAllow60Fps = (next) => {
+    setAllow60Fps(next);
+    allow60FpsRef.current = next;
+    savePref('veloxdesk.allow60Fps', next);
+    resendSourceMeta({ supports60Fps: Boolean(next) });
+    applyQualityToPeer(hostPcRef.current || internetHostCallRef.current?.peerConnection, hostQualityRef.current, {
+      prefer60Fps: hostPrefer60Ref.current,
+      allow60Fps: Boolean(next),
+    });
   };
 
   // Saved computers (no PINs).
@@ -2160,6 +2213,11 @@ export default function RemoteDesktopWorkspace() {
     const endpoint = endpointForTransfer(t);
     if (endpoint) endpoint.decline(t.id);
     else if (api) api.declineFile?.(t.channel, t.id);
+  };
+  const handleResumeFile = (t) => {
+    const endpoint = endpointForTransfer(t);
+    if (endpoint) endpoint.resume(t.id);
+    else if (api) api.resumeFile?.(t.channel, t.id);
   };
   const handleCancelFile = (t) => {
     const endpoint = endpointForTransfer(t);
@@ -2555,10 +2613,19 @@ export default function RemoteDesktopWorkspace() {
                       <button type="button" aria-label="Zoom in" title="Zoom in" disabled={zoom.scale >= 4}
                         onClick={() => zoomBy(1.25)}><ZoomIn /></button>
                     </span>
-                    <button type="button" aria-pressed={lowLatency} onClick={() => toggleLowLatency()}
-                      title="Lower the resolution and frame rate on slow Wi-Fi or mobile data">
-                      <Zap /> Low latency
-                    </button>
+                    <label className="vd-preset-wrap" title="Streaming quality preset">
+                      <Zap />
+                      <select
+                        aria-label="Video preset"
+                        className="vd-preset-select"
+                        value={settings.videoPreset || 'auto'}
+                        onChange={(e) => applyVideoPreset(e.target.value)}
+                      >
+                        {Object.values(VIDEO_PRESETS).map((p) => (
+                          <option key={p.id} value={p.id}>{p.label}</option>
+                        ))}
+                      </select>
+                    </label>
                     {remoteAudio && streamHasAudio && (
                       <button type="button" aria-pressed={!audioMuted} onClick={toggleAudio}
                         title={audioMuted ? 'Play the PC audio' : 'Mute the PC audio'}>
@@ -2629,7 +2696,7 @@ export default function RemoteDesktopWorkspace() {
 
               {viewerStatus === 'connected' && (
                 <VideoMetrics getPeer={() => viewerPcRef.current || internetViewerCallRef.current?.peerConnection}
-                  onSample={onVideoSample} />
+                  onSample={onVideoSample} presetLabel={VIDEO_PRESETS[settings.videoPreset || 'auto']?.label} />
               )}
               {viewerStatus === 'connected' && settings.layout === 'productivity' && canSendInput && controlActive &&
                 coarsePointer && settings.shortcuts.length > 0 && (
@@ -2851,6 +2918,9 @@ export default function RemoteDesktopWorkspace() {
                 <PermissionSwitch icon={PenLine} label="Allow screen annotations"
                   description="Viewers can draw arrows and highlights that fade from your screen."
                   checked={allowAnnotations} onChange={toggleAllowAnnotations} />
+                <PermissionSwitch icon={Zap} label="Allow 60 FPS capture"
+                  description="Higher frame rate when supported. Uses more bandwidth on new shares."
+                  checked={allow60Fps} onChange={toggleAllow60Fps} />
               </div>
             </aside>
           )}
@@ -2880,6 +2950,7 @@ export default function RemoteDesktopWorkspace() {
           onBrowse={fileRoute.useNativePicker ? () => api.pickAndSendFiles(activeFileTarget) : undefined}
           onAccept={handleAcceptFile}
           onDecline={handleDeclineFile}
+          onResume={handleResumeFile}
           onCancel={handleCancelFile}
           onReveal={(p) => api?.revealFile(p)}
           onOpenFolder={() => api?.openReceivedFolder()}
@@ -2981,7 +3052,7 @@ export default function RemoteDesktopWorkspace() {
         lowLatency={lowLatency} onEnableLowLatency={() => toggleLowLatency(true)} />
       {isElectron && <DisplayRequestDialog request={displayRequest} onRespond={respondDisplayRequest} />}
       <SessionSettings open={showSettings} onClose={() => setShowSettings(false)} settings={settings}
-        onChange={updateSettings}
+        onChange={updateSettings} supports60Fps={supports60Fps}
         hapticsSupported={Boolean(isNativeMobile || (typeof navigator !== 'undefined' && navigator.vibrate))} />
       {incomingRequest && (
         <div

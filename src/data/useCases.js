@@ -162,7 +162,7 @@ export const SPEC_ROWS = [
   },
   {
     label: 'Video',
-    value: 'Adaptive WebRTC video up to 1080p at 30 fps, with an optional Low-latency mode for slow links. Optional PC audio from shared Windows displays.',
+    value: 'Adaptive WebRTC video (480p / 720p / 1080p) with Auto, Data Saver, Balanced, High Quality and Gaming presets at 30 fps (optional 60 fps on supported hosts). Optional PC audio from shared Windows displays.',
   },
   {
     label: 'File transfers',

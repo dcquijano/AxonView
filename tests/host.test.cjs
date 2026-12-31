@@ -136,6 +136,7 @@ async function mountHost(t, mode) {
     '../lib/pinchZoom': require('../src/lib/pinchZoom.js'),
     '../lib/touchpad': require('../src/lib/touchpad.js'),
     '../lib/viewerPrefs': require('../src/lib/viewerPrefs.js'),
+    '../lib/videoMetrics': require('../src/lib/videoMetrics.js'),
     '../lib/sessionSettings': require('../src/lib/sessionSettings.js'),
     '../lib/haptics': require('../src/lib/haptics.js'),
     '../lib/pairingLink': require('../src/lib/pairingLink.js'),

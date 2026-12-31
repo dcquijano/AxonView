@@ -31,6 +31,20 @@ const MAX_ACTIVE_RECEIVES = 4;
 const MAX_FILES_PER_BATCH = 100;
 const PROGRESS_INTERVAL_MS = 120;
 const STORAGE_HEADROOM_BYTES = 64 * 1024 * 1024;
+const MAX_PARTIALS = 20;
+const PARTIAL_TTL_MS = 24 * 60 * 60 * 1000;
+
+function isValidResumeKey(key) {
+  return typeof key === 'string' && /^[\w-]{8,80}$/.test(key);
+}
+
+function makeResumeKey(name, size, mtimeMs = 0) {
+  return crypto
+    .createHash('sha256')
+    .update(`${name}:${size}:${Math.floor(Number(mtimeMs) || 0)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
 
 async function defaultCheckStorage(dir, size) {
   if (typeof fs.promises.statfs !== 'function') return { ok: true };
@@ -105,6 +119,8 @@ class FileTransferEndpoint {
     this.requireApproval = requireApproval;
     this.checkStorage = checkStorage;
     this.transfers = new Map();
+    this.partials = new Map();
+    this.resumableSends = new Map();
   }
 
   _send(msg) {
@@ -126,6 +142,8 @@ class FileTransferEndpoint {
       size: t.size,
       transferred: t.transferred,
       status: t.status,
+      resumeOffset: t.resumeOffset || 0,
+      canResume: Boolean(t.direction === 'send' && this.resumableSends.has(t.id)),
       path: t.status === 'done' && t.direction === 'receive' ? t.savedPath : null,
       error: t.error || null,
     });
@@ -159,15 +177,55 @@ class FileTransferEndpoint {
     return t;
   }
 
-  _finish(t, status, error) {
+  _savePartial(t) {
+    if (!t.resumeKey || !t.savedPath || t.transferred <= 0 || t.transferred >= t.size) return false;
+    const now = Date.now();
+    for (const [k, v] of this.partials) {
+      if (now - v.savedAt > PARTIAL_TTL_MS) {
+        this.partials.delete(k);
+        fs.promises.unlink(v.partPath).catch(() => {});
+      }
+    }
+    this.partials.set(t.resumeKey, {
+      partPath: t.savedPath,
+      name: t.name,
+      size: t.size,
+      bytes: t.transferred,
+      savedAt: now,
+    });
+    while (this.partials.size > MAX_PARTIALS) {
+      const oldestKey = this.partials.keys().next().value;
+      const oldest = this.partials.get(oldestKey);
+      this.partials.delete(oldestKey);
+      if (oldest?.partPath) fs.promises.unlink(oldest.partPath).catch(() => {});
+    }
+    return true;
+  }
+
+  _finish(t, status, error, { keepPartial = false } = {}) {
     if (t.finished) return;
     t.finished = true;
     t.status = status;
     t.error = error || null;
 
+    if (t.direction === 'send') {
+      if (keepPartial && t.filePath && status === 'error') {
+        this.resumableSends.set(t.id, { filePath: t.filePath, resumeKey: t.resumeKey });
+        while (this.resumableSends.size > MAX_PARTIALS) {
+          this.resumableSends.delete(this.resumableSends.keys().next().value);
+        }
+      } else if (status === 'done' || status === 'cancelled' || status === 'rejected') {
+        this.resumableSends.delete(t.id);
+      }
+    }
+
     const handle = t.handle;
     t.handle = null;
-    const partialPath = t.direction === 'receive' && status !== 'done' ? t.savedPath : null;
+    const retain = t.direction === 'receive' && keepPartial && this._savePartial(t);
+    const partialPath = t.direction === 'receive' && status !== 'done' && !retain ? t.savedPath : null;
+    if (t.direction === 'receive' && (status === 'done' || status === 'cancelled') && t.resumeKey) {
+      this.partials.delete(t.resumeKey);
+    }
     (async () => {
       if (handle) {
         try {
@@ -188,6 +246,18 @@ class FileTransferEndpoint {
     this._publish(t, true);
     this.transfers.delete(t.id);
     t.resolveDone();
+  }
+
+  resume(id) {
+    const entry = this.resumableSends.get(id);
+    if (!entry) return false;
+    this.resumableSends.delete(id);
+    const t = this._newTransfer('send', crypto.randomUUID(), path.basename(entry.filePath), 0);
+    t.filePath = entry.filePath;
+    t.resumeKey = entry.resumeKey;
+    this._publish(t, true);
+    this._startSend(t).catch(() => {});
+    return true;
   }
 
   /** Queue files (absolute paths) and send them one after another. */
@@ -220,6 +290,7 @@ class FileTransferEndpoint {
       if (stat.size > MAX_FILE_SIZE) throw new Error('File is larger than the 4 GiB limit');
       if (t.finished) return;
       t.size = stat.size;
+      t.resumeKey = t.resumeKey || makeResumeKey(t.name, t.size, stat.mtimeMs);
       t.handle = await fs.promises.open(t.filePath, 'r');
       if (t.finished) {
         await t.handle.close().catch(() => {});
@@ -227,12 +298,12 @@ class FileTransferEndpoint {
         return;
       }
       t.status = 'pending';
-      if (!this._send({ type: 'file-offer', id: t.id, name: t.name, size: t.size })) {
+      if (!this._send({ type: 'file-offer', id: t.id, name: t.name, size: t.size, resumeKey: t.resumeKey })) {
         throw new Error('Not connected');
       }
       this._publish(t, true);
     } catch (err) {
-      this._finish(t, 'error', friendlyError(err));
+      this._finish(t, 'error', friendlyError(err), { keepPartial: Boolean(t.filePath) });
     }
   }
 
@@ -246,7 +317,7 @@ class FileTransferEndpoint {
 
   abortAll(reason) {
     for (const t of Array.from(this.transfers.values())) {
-      this._finish(t, 'error', reason || 'Connection closed');
+      this._finish(t, 'error', reason || 'Connection closed', { keepPartial: true });
     }
   }
 
@@ -311,25 +382,54 @@ class FileTransferEndpoint {
     try {
       const dir = this.getSaveDir();
       await fs.promises.mkdir(dir, { recursive: true });
-      const space = this.checkStorage ? await this.checkStorage(dir, t.size) : { ok: true };
-      if (t.finished) return false;
+      let handle;
+      let fullPath;
+      let fileName = t.name;
+      let offset = 0;
+      const saved = t.resumeOffset > 0 && t.resumeKey ? this.partials.get(t.resumeKey) : null;
+      if (saved && saved.partPath && path.resolve(saved.partPath).startsWith(path.resolve(dir) + path.sep)) {
+        try {
+          const stat = await fs.promises.stat(saved.partPath);
+          if (stat.size > 0 && stat.size < t.size) {
+            handle = await fs.promises.open(saved.partPath, 'r+');
+            fullPath = saved.partPath;
+            fileName = saved.name;
+            offset = stat.size;
+          }
+        } catch {
+          handle = null;
+        }
+      }
+      const space = this.checkStorage ? await this.checkStorage(dir, Math.max(0, t.size - offset)) : { ok: true };
+      if (t.finished) {
+        await handle?.close().catch(() => {});
+        return false;
+      }
       if (space && space.ok === false) {
+        await handle?.close().catch(() => {});
         const reason = space.reason || 'Not enough free disk space on the receiving device';
         reject(reason);
         this._finish(t, 'error', reason);
         return false;
       }
-      const { handle, fullPath, fileName } = await createUniqueFile(dir, t.name);
+      if (!handle) {
+        const created = await createUniqueFile(dir, t.name);
+        handle = created.handle;
+        fullPath = created.fullPath;
+        fileName = created.fileName;
+      }
       if (t.finished) {
         await handle.close().catch(() => {});
-        await fs.promises.unlink(fullPath).catch(() => {});
+        if (!offset) await fs.promises.unlink(fullPath).catch(() => {});
         return false;
       }
       t.handle = handle;
       t.savedPath = fullPath;
       t.name = fileName;
+      t.transferred = offset;
+      t.nextIndex = 0;
       t.status = 'active';
-      this._send({ type: 'file-accept', id: t.id });
+      this._send({ type: 'file-accept', id: t.id, ...(offset > 0 ? { offset } : {}) });
       this._publish(t, true);
       return true;
     } catch (err) {
@@ -378,11 +478,23 @@ class FileTransferEndpoint {
     }
 
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
+    if (isValidResumeKey(msg.resumeKey)) {
+      t.resumeKey = msg.resumeKey;
+      const saved = this.partials.get(t.resumeKey);
+      if (saved && saved.size === size && saved.name === t.name && Date.now() - saved.savedAt <= PARTIAL_TTL_MS) {
+        try {
+          const stat = await fs.promises.stat(saved.partPath);
+          if (stat.size > 0 && stat.size < size) t.resumeOffset = stat.size;
+        } catch {
+          this.partials.delete(t.resumeKey);
+        }
+      }
+    }
     if (this.requireApproval) {
       t.status = 'awaiting-approval';
       this._publish(t, true);
       if (this.checkStorage) {
-        const space = await this.checkStorage(this.getSaveDir(), size).catch(() => ({ ok: true }));
+        const space = await this.checkStorage(this.getSaveDir(), Math.max(0, size - (t.resumeOffset || 0))).catch(() => ({ ok: true }));
         if (!t.finished && t.status === 'awaiting-approval' && space && space.ok === false) {
           const reason = space.reason || 'Not enough free disk space on the receiving device';
           reject(reason);
@@ -458,6 +570,12 @@ class FileTransferEndpoint {
   _onAccept(msg) {
     const t = this.transfers.get(msg.id);
     if (!t || t.direction !== 'send' || t.finished || t.status !== 'pending') return;
+    const offset = Number(msg.offset);
+    if (Number.isSafeInteger(offset) && offset > 0 && offset <= t.size) {
+      t.sent = offset;
+      t.transferred = offset;
+      t.nextIndex = 0;
+    }
     t.status = 'active';
     this._publish(t, true);
     this._pump(t);
@@ -502,7 +620,7 @@ class FileTransferEndpoint {
       }
     } catch (err) {
       this._send({ type: 'file-cancel', id: t.id });
-      this._finish(t, 'error', friendlyError(err));
+      this._finish(t, 'error', friendlyError(err), { keepPartial: true });
     } finally {
       t.pumping = false;
     }

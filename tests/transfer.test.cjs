@@ -155,3 +155,101 @@ test('a stalled disk write fails without acknowledging an incomplete chunk', asy
   assert.equal(messages[0].type, 'file-done');
   assert.equal(messages[0].ok, false);
 });
+
+test('resumable web file transfer continues from partial offset after approval', async () => {
+  const data = Buffer.from('hello world, resume works!');
+  const file = new File([data], 'resume.txt', { lastModified: 1700000000 });
+  const toReceiver = [];
+  const toSender = [];
+  let savedBytes = null;
+  let lastReceiverEvent = null;
+  const sender = new WebFileTransfer({ send: (m) => { toReceiver.push(m); return true; }, emit() {}, chunkSize: 8 });
+  const receiver = new WebFileTransfer({
+    send: (m) => { toSender.push(m); return true; },
+    emit: (evt) => { lastReceiverEvent = evt; },
+    save: (blob) => { savedBytes = blob; },
+  });
+
+  sender.sendFiles([file]);
+  const offer1 = toReceiver.shift();
+  receiver.handleMessage(offer1);
+  await receiver.accept(offer1.id);
+  sender.handleMessage(toSender.shift());
+  await new Promise((r) => setTimeout(r, 20));
+  // Receive just the first chunk, then interrupt both endpoints.
+  const chunk0 = toReceiver.find((m) => m.type === 'file-chunk' && m.index === 0);
+  receiver.handleMessage(chunk0);
+  toReceiver.length = 0;
+  toSender.length = 0;
+  sender.abortAll('network lost');
+  receiver.abortAll('network lost');
+
+  // Reconnect and resume: receiver must prompt again with resumeOffset.
+  assert.equal(sender.resume(offer1.id), true);
+  const offer2 = toReceiver.shift();
+  receiver.handleMessage(offer2);
+  assert.equal(lastReceiverEvent.status, 'awaiting-approval');
+  assert.equal(lastReceiverEvent.resumeOffset, 8);
+  assert.equal(toSender.length, 0, 'resumed transfer still requires explicit Accept');
+  await receiver.accept(offer2.id);
+  const accept2 = toSender.shift();
+  assert.equal(accept2.offset, 8);
+  sender.handleMessage(accept2);
+  await new Promise((r) => setTimeout(r, 30));
+  while (toReceiver.length) {
+    const msg = toReceiver.shift();
+    receiver.handleMessage(msg);
+    while (toSender.length) sender.handleMessage(toSender.shift());
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(savedBytes, 'received full file after resume');
+  assert.equal(await savedBytes.text(), data.toString());
+});
+
+test('desktop receiver retains partial file on disconnect and resumes after approval', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'axon-res-'));
+  const content = Buffer.from('0123456789abcdef');
+  const srcPath = path.join(dir, 'source.bin');
+  const outDir = path.join(dir, 'out');
+  fs.writeFileSync(srcPath, content);
+  const toRx = [];
+  const toTx = [];
+  let rxEvent = null;
+  const sender = new FileTransferEndpoint({
+    send: (m) => { toRx.push(m); return true; },
+    emit() {},
+    getSaveDir: () => outDir,
+    isReceiveAllowed: () => true,
+  });
+  const receiver = new FileTransferEndpoint({
+    send: (m) => { toTx.push(m); return true; },
+    emit: (e) => { rxEvent = e; },
+    getSaveDir: () => outDir,
+    isReceiveAllowed: () => true,
+    checkStorage: async () => ({ ok: true }),
+  });
+
+  await receiver._onOffer({ id: 'r1', name: 'source.bin', size: 16, resumeKey: 'rk_12345678' });
+  await receiver.accept('r1');
+  const partPath = receiver.transfers.get('r1').savedPath;
+  receiver.handleMessage({ type: 'file-chunk', id: 'r1', index: 0, data: content.subarray(0, 6).toString('base64') });
+  await receiver.transfers.get('r1').queue;
+  receiver.abortAll('wifi drop');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fs.existsSync(partPath), true, 'partial file kept on disconnect');
+
+  toTx.length = 0;
+  await receiver._onOffer({ id: 'r2', name: 'source.bin', size: 16, resumeKey: 'rk_12345678' });
+  assert.equal(rxEvent.status, 'awaiting-approval');
+  assert.equal(rxEvent.resumeOffset, 6);
+  await receiver.accept('r2');
+  assert.equal(toTx.at(-1).offset, 6);
+  receiver.handleMessage({ type: 'file-chunk', id: 'r2', index: 0, data: content.subarray(6).toString('base64') });
+  receiver.handleMessage({ type: 'file-complete', id: 'r2' });
+  await receiver.transfers.get('r2').queue;
+  assert.equal(fs.readFileSync(partPath).equals(content), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

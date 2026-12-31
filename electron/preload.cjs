@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('veloxDesktop', {
   sendFilePaths: (channel, paths) => ipcRenderer.invoke('rd:file-send-paths', channel, paths),
   acceptFile: (channel, id) => ipcRenderer.invoke('rd:file-accept', channel, id),
   declineFile: (channel, id) => ipcRenderer.invoke('rd:file-decline', channel, id),
+  resumeFile: (channel, id) => ipcRenderer.invoke('rd:file-resume', channel, id),
   cancelFile: (channel, id) => ipcRenderer.invoke('rd:file-cancel', channel, id),
   openReceivedFolder: () => ipcRenderer.invoke('rd:file-open-folder'),
   revealFile: (filePath) => ipcRenderer.invoke('rd:file-reveal', filePath),

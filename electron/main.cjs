@@ -1121,6 +1121,11 @@ function registerIpcHandlers() {
     return Boolean(endpoint && typeof id === 'string' && endpoint.decline(id));
   });
 
+  ipcMain.handle('rd:file-resume', (_e, channel, id) => {
+    const endpoint = fileEndpointFor(channel);
+    return Boolean(endpoint && typeof id === 'string' && endpoint.resume(id));
+  });
+
   ipcMain.handle('rd:file-cancel', (_e, channel, id) => {
     const endpoint = fileEndpointFor(channel);
     return Boolean(endpoint && typeof id === 'string' && endpoint.cancel(id));

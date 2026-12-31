@@ -13,8 +13,9 @@ import { runConnectionTest } from '../lib/connectionTest';
 import { formatDeviceId } from '../lib/internetTransport';
 import { FAVORITE_ICONS } from '../lib/viewerPrefs';
 import {
-  CURSOR_SIZES, GAME_ACTIONS, GAME_PADS, MAX_SHORTCUTS, SHORTCUTS, moveShortcut, signalLevel, toggleShortcut,
+  CURSOR_SIZES, GAME_ACTIONS, GAME_PADS, MAX_SHORTCUTS, PRESET_IDS, SHORTCUTS, moveShortcut, signalLevel, toggleShortcut,
 } from '../lib/sessionSettings';
+import { VIDEO_PRESETS } from '../lib/videoMetrics';
 
 /* ---------------------------------------------------------------- Toolbar */
 
@@ -380,11 +381,31 @@ export function GamePad({ pad = 'wasd', onKey }) {
 
 /* -------------------------------------------------- Session settings */
 
-export function SessionSettings({ open, onClose, settings, onChange, hapticsSupported }) {
+export function SessionSettings({ open, onClose, settings, onChange, hapticsSupported, supports60Fps = false }) {
   const set = (patch) => onChange({ ...settings, ...patch });
   return (
     <ToolModal open={open} title="Session settings" icon={SlidersHorizontal} onClose={onClose} maxWidth="max-w-lg">
       <div className="vd-settings">
+        <section>
+          <h4>Video quality</h4>
+          <div className="vd-shortcut-pick" role="radiogroup" aria-label="Video preset">
+            {PRESET_IDS.map((id) => (
+              <button key={'preset-' + id} type="button" role="radio"
+                aria-checked={(settings.videoPreset || 'auto') === id}
+                aria-pressed={(settings.videoPreset || 'auto') === id}
+                onClick={() => set({ videoPreset: id })}>
+                {VIDEO_PRESETS[id].label}
+              </button>
+            ))}
+          </div>
+          <label className="vd-check">
+            <input type="checkbox" checked={Boolean(settings.prefer60Fps)}
+              onChange={e => set({ prefer60Fps: e.target.checked })} />
+            <span>Prefer 60 FPS on supported hosts{!supports60Fps && ' (host currently shares up to 30 fps)'}</span>
+          </label>
+          <p className="vd-tip">Auto adapts between 480p, 720p, and 1080p based on packet loss and latency.</p>
+        </section>
+
         <section>
           <h4>Layout</h4>
           <div className="vd-layout-options" role="radiogroup" aria-label="Session layout">

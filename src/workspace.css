@@ -803,3 +803,19 @@ html[data-oled] .vd-shortcuts { background: #000; border-top-color: #1b1d24; }
   .vd-session-live .vd-live .vd-stage { aspect-ratio: 16 / 10; }
   .vd-session-live[data-layout="gaming"] .vd-live .vd-stage { aspect-ratio: 4 / 3; }
 }
+
+/* v2.2.0: performance sparklines & video preset selector */
+.vd-graphs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.vd-spark { margin: 0; padding: 8px 10px; border-radius: 10px; background: #161f33; border: 1px solid #2b344a; }
+.vd-spark figcaption { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: #9fa9c4; margin-bottom: 4px; }
+.vd-spark figcaption strong { color: #f3f5ff; font-variant-numeric: tabular-nums; }
+.vd-spark svg { width: 100%; height: 32px; display: block; }
+html[data-oled] .vd-spark { background: #070709; border-color: #1b1d24; }
+.vd-preset-wrap { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 0 6px; min-height: 32px;
+  border-radius: 9px; background: #ffffff0f; color: #dfe3f6; font-size: 12px; font-weight: 600; }
+.vd-preset-wrap svg { width: 14px; height: 14px; color: #ffd23f; }
+.vd-preset-select { background: transparent; color: inherit; border: 0; font: inherit; padding: 4px 2px; cursor: pointer; }
+.vd-preset-select option { background: #0d1222; color: #f3f5ff; }
+@media (max-width: 580px) {
+  .vd-graphs { grid-template-columns: minmax(0, 1fr); }
+}

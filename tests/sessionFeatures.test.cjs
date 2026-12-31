@@ -10,7 +10,14 @@ const { buildPairingLink, parsePairingLink } = require('../src/lib/pairingLink.j
 const { summarizeConnectionTest, gatherCandidates } = require('../src/lib/connectionTest.js');
 const { createViewerSession } = require('../src/lib/viewerSession.js');
 const { WebFileTransfer, base64Size } = require('../src/lib/webFileTransfer.js');
-const { applyQualityMode, nextVideoBitrate, LOW_LATENCY } = require('../src/lib/videoMetrics.js');
+const {
+  applyQualityMode,
+  chooseResolutionTier,
+  createBandwidthMonitor,
+  nextVideoBitrate,
+  normalizePreset,
+  LOW_LATENCY,
+} = require('../src/lib/videoMetrics.js');
 const { createKeepAwake } = require('../src/lib/keepAwake.js');
 const { cleanShape } = require('../electron/annotationOverlay.cjs');
 const { nativeDeviceName } = require('../src/lib/deviceName.js');
@@ -365,15 +372,40 @@ test('a failed native write declines the rest of the file and discards the parti
   assert.deepEqual(log, ['abort']);
 });
 
-test('low-latency mode halves resolution, lowers fps and caps the bitrate', () => {
+test('low-latency mode drops to 480p, lowers fps and caps the bitrate', () => {
   const encoding = { maxBitrate: 4000000 };
   assert.equal(applyQualityMode(encoding, 'low'), true);
-  assert.deepEqual(encoding, { maxBitrate: LOW_LATENCY.maxBitrate, scaleResolutionDownBy: 2, maxFramerate: 20 });
-  assert.equal(applyQualityMode(encoding, 'low'), false);
+  assert.deepEqual(encoding, { maxBitrate: LOW_LATENCY.maxBitrate, scaleResolutionDownBy: 2.25, maxFramerate: 20 });
+  assert.equal(applyQualityMode(encoding, 'saver'), false);
+  assert.equal(normalizePreset('low'), 'saver');
   assert.ok(nextVideoBitrate(700000, { availableBitrate: 9e6, loss: 0 }, LOW_LATENCY.maxBitrate) <= LOW_LATENCY.maxBitrate);
   assert.equal(applyQualityMode(encoding, 'auto'), true);
   assert.equal(encoding.scaleResolutionDownBy, 1);
   assert.equal(applyQualityMode({}, 'auto'), false, 'auto leaves an untouched encoder alone');
+
+  const game = {};
+  assert.equal(applyQualityMode(game, 'gaming', { allow60Fps: false }), true);
+  assert.equal(game.maxFramerate ?? 30, 30, '60 fps requires host opt-in');
+  assert.equal(applyQualityMode(game, 'gaming', { allow60Fps: true }), true);
+  assert.equal(game.maxFramerate, 60);
+  assert.equal(game.scaleResolutionDownBy, 1.5);
+});
+
+test('adaptive resolution steps between 480p, 720p and 1080p and tracks session bandwidth', () => {
+  assert.equal(chooseResolutionTier(1080, { loss: 0.08 }), 720);
+  assert.equal(chooseResolutionTier(720, { rttMs: 350 }), 480);
+  assert.equal(chooseResolutionTier(480, { loss: 0.1 }), 480);
+  assert.equal(chooseResolutionTier(480, { loss: 0, rttMs: 40, availableBitrate: 2000000 }), 720);
+  assert.equal(chooseResolutionTier(720, { loss: 0, rttMs: 40, availableBitrate: 3000000 }), 1080);
+
+  const monitor = createBandwidthMonitor();
+  monitor.record('s1', 1000, 0);
+  monitor.record('s1', 6000, 10000);
+  monitor.record('s2', 4000, 20000);
+  const snap = monitor.snapshot(20000);
+  assert.equal(snap.totalBytes, 10000);
+  assert.equal(snap.elapsedSec, 20);
+  assert.ok(snap.mbPerHour > 0);
 });
 
 test('keep-awake prefers the native flag and releases it', async () => {

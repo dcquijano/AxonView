@@ -57,18 +57,115 @@ export function connectionQuality({ rttMs, loss, jitterMs }) {
   return 'Limited data';
 }
 
-// Viewers can request Low-latency mode on slow links: half resolution, a lower
-// frame rate and a tighter bitrate ceiling. 'auto' leaves full quality.
+// Viewers can request presets or Low-latency mode on slow links.
+export const RESOLUTION_TIERS = Object.freeze([480, 720, 1080]);
 export const LOW_LATENCY = Object.freeze({ scaleResolutionDownBy: 2, maxFramerate: 20, maxBitrate: 700000 });
 
-export function applyQualityMode(encoding, mode) {
-  const low = mode === 'low';
-  const scale = low ? LOW_LATENCY.scaleResolutionDownBy : 1;
-  const fps = low ? LOW_LATENCY.maxFramerate : 30;
+export const VIDEO_PRESETS = Object.freeze({
+  auto: Object.freeze({ id: 'auto', label: 'Auto', adaptive: true, targetHeight: 1080, maxFramerate: 30, maxBitrate: 6000000 }),
+  saver: Object.freeze({ id: 'saver', label: 'Data Saver', adaptive: false, targetHeight: 480, maxFramerate: 20, maxBitrate: 700000 }),
+  balanced: Object.freeze({ id: 'balanced', label: 'Balanced', adaptive: false, targetHeight: 720, maxFramerate: 30, maxBitrate: 2500000 }),
+  high: Object.freeze({ id: 'high', label: 'High Quality', adaptive: false, targetHeight: 1080, maxFramerate: 30, maxBitrate: 6000000 }),
+  gaming: Object.freeze({ id: 'gaming', label: 'Gaming', adaptive: true, targetHeight: 720, maxFramerate: 60, maxBitrate: 5000000 }),
+});
+
+export function normalizePreset(mode) {
+  if (mode === 'low') return 'saver';
+  return VIDEO_PRESETS[mode] ? mode : 'auto';
+}
+
+// Step between 480p, 720p and 1080p based on loss, RTT and available bandwidth.
+// Dropping happens immediately on poor links; stepping up requires a clean sample.
+export function chooseResolutionTier(currentHeight, stats = {}, ceilingHeight = 1080) {
+  const allowed = RESOLUTION_TIERS.filter((h) => h <= Math.max(480, ceilingHeight));
+  const current = allowed.includes(currentHeight) ? currentHeight : allowed.at(-1);
+  const idx = allowed.indexOf(current);
+  const { loss, rttMs, availableBitrate } = stats;
+  const hasCapacity = Number.isFinite(availableBitrate) && availableBitrate > 0;
+  const congested = loss >= 0.05 || rttMs >= 300 ||
+    (current === 1080 && hasCapacity && availableBitrate < 1600000) ||
+    (current === 720 && hasCapacity && availableBitrate < 800000);
+  if (congested && idx > 0) return allowed[idx - 1];
+  const canGrow = (loss ?? 0) < 0.015 && (!Number.isFinite(rttMs) || rttMs < 140) &&
+    (!hasCapacity || (allowed[idx + 1] === 720 ? availableBitrate >= 1100000 : availableBitrate >= 2400000));
+  if (canGrow && idx < allowed.length - 1) return allowed[idx + 1];
+  return current;
+}
+
+export function scaleForHeight(sourceHeight, targetHeight) {
+  const src = Number.isFinite(sourceHeight) && sourceHeight > 0 ? sourceHeight : 1080;
+  const tgt = Math.max(240, Math.min(src, Number(targetHeight) || src));
+  return Math.round((src / tgt) * 100) / 100;
+}
+
+// Tracks cumulative session bandwidth safely across display switches and peer changes.
+export function createBandwidthMonitor() {
+  const seen = new Map();
+  let totalBytes = 0;
+  let startedAt = null;
+  return {
+    record(streamId, bytes, now = Date.now()) {
+      if (!Number.isFinite(bytes) || bytes < 0 || !streamId) return this.snapshot(now);
+      if (startedAt === null) startedAt = now;
+      const prev = seen.get(streamId);
+      if (prev === undefined) {
+        seen.set(streamId, bytes);
+        totalBytes += bytes;
+      } else if (bytes >= prev) {
+        totalBytes += bytes - prev;
+        seen.set(streamId, bytes);
+      } else {
+        // Counter reset on the same stream id.
+        seen.set(streamId, bytes);
+        totalBytes += bytes;
+      }
+      return this.snapshot(now);
+    },
+    addExtra(bytes, now = Date.now()) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return this.snapshot(now);
+      if (startedAt === null) startedAt = now;
+      totalBytes += bytes;
+      return this.snapshot(now);
+    },
+    snapshot(now = Date.now()) {
+      const elapsedSec = startedAt === null ? 0 : Math.max(0, (now - startedAt) / 1000);
+      const mbPerHour = elapsedSec >= 5 ? (totalBytes / (1024 * 1024)) * (3600 / elapsedSec) : 0;
+      return { totalBytes, elapsedSec, mbPerHour };
+    },
+    reset() {
+      seen.clear();
+      totalBytes = 0;
+      startedAt = null;
+    },
+  };
+}
+
+export function applyQualityMode(encoding, mode, {
+  sourceHeight = 1080,
+  targetHeight,
+  prefer60Fps = false,
+  allow60Fps = false,
+} = {}) {
+  const presetKey = normalizePreset(mode);
+  const preset = VIDEO_PRESETS[presetKey];
+  const low = presetKey === 'saver';
+  const height = preset.adaptive && targetHeight ? Math.min(preset.targetHeight, targetHeight) : preset.targetHeight;
+  const scale = presetKey === 'high' ? 1 : scaleForHeight(sourceHeight, height);
+  const wants60 = !low && (prefer60Fps || preset.maxFramerate === 60) && allow60Fps;
+  const fps = low ? 20 : wants60 ? 60 : 30;
   let changed = false;
-  if ((encoding.scaleResolutionDownBy || 1) !== scale) { encoding.scaleResolutionDownBy = scale; changed = true; }
-  if ((encoding.maxFramerate || 30) !== fps) { encoding.maxFramerate = fps; changed = true; }
-  if (low && (!encoding.maxBitrate || encoding.maxBitrate > LOW_LATENCY.maxBitrate)) {
+  if (Math.abs((encoding.scaleResolutionDownBy || 1) - scale) > 0.01) {
+    encoding.scaleResolutionDownBy = scale;
+    changed = true;
+  }
+  if ((encoding.maxFramerate || 30) !== fps) {
+    encoding.maxFramerate = fps;
+    changed = true;
+  }
+  if (encoding.maxBitrate && encoding.maxBitrate > preset.maxBitrate) {
+    encoding.maxBitrate = preset.maxBitrate;
+    changed = true;
+  } else if (low && (!encoding.maxBitrate || encoding.maxBitrate > LOW_LATENCY.maxBitrate)) {
     encoding.maxBitrate = LOW_LATENCY.maxBitrate;
     changed = true;
   }
@@ -77,10 +174,10 @@ export function applyQualityMode(encoding, mode) {
 
 // Leave congestion control to WebRTC. Adjust only its video ceiling, reserving
 // headroom for input and transfers, and recover gradually after a bad sample.
-export function nextVideoBitrate(current, { availableBitrate, loss, rttMs }, cap = Infinity) {
+export function nextVideoBitrate(current, { availableBitrate, loss, rttMs }, cap = 6000000) {
   const baseline = current || 4000000;
   const hasCapacity = Number.isFinite(availableBitrate) && availableBitrate > 0;
-  const ceiling = hasCapacity ? Math.min(6000000, availableBitrate * 0.85) : 6000000;
+  const ceiling = hasCapacity ? Math.min(cap, availableBitrate * 0.85) : cap;
   let target = baseline;
   if (loss >= 0.05) {
     target *= 0.75;

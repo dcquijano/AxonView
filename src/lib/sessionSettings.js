@@ -52,9 +52,12 @@ export const GAME_ACTIONS = [
 
 export const CURSOR_SIZES = { s: 16, m: 22, l: 30, xl: 40 };
 export const LAYOUTS = ['productivity', 'gaming'];
+export const PRESET_IDS = ['auto', 'saver', 'balanced', 'high', 'gaming'];
 
 export const DEFAULT_SETTINGS = Object.freeze({
   layout: 'productivity',
+  videoPreset: 'auto',
+  prefer60Fps: false,
   pointerSpeed: 1.25,
   scrollSpeed: 1,
   cursorSize: 'm',
@@ -76,6 +79,8 @@ export function cleanSettings(raw) {
     : [...DEFAULT_SETTINGS.shortcuts];
   return {
     layout: LAYOUTS.includes(s.layout) ? s.layout : DEFAULT_SETTINGS.layout,
+    videoPreset: PRESET_IDS.includes(s.videoPreset) ? s.videoPreset : DEFAULT_SETTINGS.videoPreset,
+    prefer60Fps: Boolean(s.prefer60Fps),
     pointerSpeed: clampNumber(s.pointerSpeed, 0.5, 3, DEFAULT_SETTINGS.pointerSpeed),
     scrollSpeed: clampNumber(s.scrollSpeed, 0.25, 3, DEFAULT_SETTINGS.scrollSpeed),
     cursorSize: CURSOR_SIZES[s.cursorSize] ? s.cursorSize : DEFAULT_SETTINGS.cursorSize,

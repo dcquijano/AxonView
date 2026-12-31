@@ -9,6 +9,17 @@ export const MAX_FILE_SIZE = 4 * 1024 * 1024 * 1024;
 // Each incoming WebFileTransfer is held in memory until download.
 export const MAX_RECEIVE_BYTES = 512 * 1024 * 1024;
 const STORAGE_HEADROOM_BYTES = 64 * 1024 * 1024;
+const MAX_WEB_PARTIAL_BYTES = 128 * 1024 * 1024;
+const MAX_RESUMABLE = 8;
+
+function isValidResumeKey(key) {
+  return typeof key === 'string' && /^[\w-]{8,80}$/.test(key);
+}
+
+function makeWebResumeKey(file) {
+  const safe = sanitizeFileName(file?.name || 'file').replace(/[^\w-]/g, '_').slice(0, 40);
+  return `${safe}-${file?.size || 0}-${Math.floor(Number(file?.lastModified) || 0)}`;
+}
 const PROGRESS_INTERVAL_MS = 120;
 const MAX_FILES_PER_BATCH = 100;
 
@@ -113,6 +124,8 @@ export class WebFileTransfer {
     this.chunkSize = chunkSize;
     this.interactiveUntil = 0;
     this.transfers = new Map();
+    this.partials = new Map();
+    this.resumableSends = new Map();
   }
 
   // Only Internet viewers share a reliable channel for uploads and input.
@@ -140,6 +153,8 @@ export class WebFileTransfer {
       size: t.size,
       transferred: t.transferred,
       status: t.status,
+      resumeOffset: t.resumeOffset || 0,
+      canResume: Boolean(t.direction === 'send' && this.resumableSends.has(t.id)),
       path: null,
       uri: t.uri || null,
       note: t.note || null,
@@ -173,17 +188,48 @@ export class WebFileTransfer {
     return t;
   }
 
-  _finish(t, status, error) {
+  _finish(t, status, error, { keepPartial = false } = {}) {
     if (t.finished) return;
     t.finished = true;
     t.status = status;
     t.error = error || null;
+    if (t.direction === 'send') {
+      if (keepPartial && t.file && status === 'error') {
+        this.resumableSends.set(t.id, { file: t.file, resumeKey: t.resumeKey });
+        while (this.resumableSends.size > MAX_RESUMABLE) {
+          this.resumableSends.delete(this.resumableSends.keys().next().value);
+        }
+      } else if (status === 'done' || status === 'cancelled' || status === 'rejected') {
+        this.resumableSends.delete(t.id);
+      }
+    }
+    if (t.direction === 'receive' && keepPartial && !this.createSink && t.resumeKey && t.transferred > 0 && t.transferred < t.size && t.transferred <= MAX_WEB_PARTIAL_BYTES) {
+      let total = t.transferred;
+      for (const entry of this.partials.values()) total += entry.bytes;
+      if (total <= MAX_WEB_PARTIAL_BYTES) {
+        this.partials.set(t.resumeKey, { chunks: t.chunks, bytes: t.transferred, name: t.name, size: t.size });
+      }
+    } else if (t.direction === 'receive' && (status === 'done' || status === 'cancelled') && t.resumeKey) {
+      this.partials.delete(t.resumeKey);
+    }
     t.chunks = [];
     t.file = null;
     if (status !== 'done') t.sink?.abort?.();
     this._publish(t, true);
     this.transfers.delete(t.id);
     t.resolveDone();
+  }
+
+  resume(id) {
+    const entry = this.resumableSends.get(id);
+    if (!entry) return false;
+    this.resumableSends.delete(id);
+    const t = this._newTransfer('send', makeId(), entry.file.name, entry.file.size);
+    t.file = entry.file;
+    t.resumeKey = entry.resumeKey;
+    this._publish(t, true);
+    this._startSend(t);
+    return true;
   }
 
   /** @param {File[]} files */
@@ -214,8 +260,9 @@ export class WebFileTransfer {
       return;
     }
     t.status = 'pending';
-    if (!this._send({ type: 'file-offer', id: t.id, name: t.name, size: t.size })) {
-      this._finish(t, 'error', 'Not connected');
+    t.resumeKey = t.resumeKey || makeWebResumeKey(t.file);
+    if (!this._send({ type: 'file-offer', id: t.id, name: t.name, size: t.size, resumeKey: t.resumeKey })) {
+      this._finish(t, 'error', 'Not connected', { keepPartial: true });
       return;
     }
     this._publish(t, true);
@@ -231,7 +278,7 @@ export class WebFileTransfer {
 
   abortAll(reason) {
     for (const t of Array.from(this.transfers.values())) {
-      this._finish(t, 'error', reason || 'Connection closed');
+      this._finish(t, 'error', reason || 'Connection closed', { keepPartial: true });
     }
   }
 
@@ -244,6 +291,12 @@ export class WebFileTransfer {
         break;
       case 'file-accept':
         if (t && t.direction === 'send' && t.status === 'pending') {
+          const offset = Number(msg.offset);
+          if (Number.isSafeInteger(offset) && offset > 0 && offset <= t.size) {
+            t.sent = offset;
+            t.transferred = offset;
+            t.nextIndex = 0;
+          }
           t.status = 'active';
           this._publish(t, true);
           this._pump(t);
@@ -311,12 +364,23 @@ export class WebFileTransfer {
       this._finish(t, 'rejected', reason);
       return false;
     }
-    const space = await this._verifyStorage(t.size);
+    const space = await this._verifyStorage(Math.max(0, t.size - (t.resumeOffset || 0)));
     if (t.finished) return false;
     if (!space.ok) {
       this._send({ type: 'file-reject', id: t.id, reason: space.reason });
       this._finish(t, 'error', space.reason);
       return false;
+    }
+    let offset = 0;
+    if (!this.createSink && t.resumeOffset > 0 && t.resumeKey) {
+      const saved = this.partials.get(t.resumeKey);
+      if (saved && saved.size === t.size && saved.name === t.name) {
+        t.chunks = saved.chunks;
+        t.transferred = saved.bytes;
+        t.nextIndex = 0;
+        offset = saved.bytes;
+        this.partials.delete(t.resumeKey);
+      }
     }
     t.status = 'active';
     if (this.createSink) {
@@ -337,7 +401,7 @@ export class WebFileTransfer {
         return false;
       }
     }
-    this._send({ type: 'file-accept', id: t.id });
+    this._send({ type: 'file-accept', id: t.id, ...(offset > 0 ? { offset } : {}) });
     this._publish(t, true);
     return true;
   }
@@ -376,6 +440,13 @@ export class WebFileTransfer {
       return;
     }
     const t = this._newTransfer('receive', id, sanitizeFileName(msg.name), size);
+    if (isValidResumeKey(msg.resumeKey) && !this.createSink) {
+      t.resumeKey = msg.resumeKey;
+      const saved = this.partials.get(t.resumeKey);
+      if (saved && saved.size === size && saved.name === t.name && saved.bytes > 0 && saved.bytes < size) {
+        t.resumeOffset = saved.bytes;
+      }
+    }
     if (this.requireApproval) {
       t.status = 'awaiting-approval';
       this._publish(t, true);
@@ -516,7 +587,7 @@ export class WebFileTransfer {
       }
     } catch (err) {
       this._send({ type: 'file-cancel', id: t.id });
-      this._finish(t, 'error', err.message || 'Transfer failed');
+      this._finish(t, 'error', err.message || 'Transfer failed', { keepPartial: true });
     } finally {
       t.pumping = false;
     }

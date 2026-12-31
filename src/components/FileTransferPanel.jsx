@@ -25,7 +25,7 @@ const STATUS_LABEL = {
   cancelled: 'Cancelled',
 };
 
-function TransferRow({ t, isElectron, onAccept, onDecline, onCancel, onReveal, onOpenDownloads, onOpenNative }) {
+function TransferRow({ t, isElectron, onAccept, onDecline, onResume, onCancel, onReveal, onOpenDownloads, onOpenNative }) {
   const awaiting = t.status === 'awaiting-approval';
   const isActive = t.status === 'queued' || t.status === 'pending' || t.status === 'active' || t.status === 'saving';
   const percent =
@@ -133,7 +133,9 @@ function TransferRow({ t, isElectron, onAccept, onDecline, onCancel, onReveal, o
 
       {awaiting && (
         <div className="text-[11px] text-indigo-600 font-medium">
-          Incoming file offer · Accept only if you expect this file.
+          {t.resumeOffset > 0
+            ? `Resume offer from ${formatBytes(t.resumeOffset) || '0 B'} · Accept only if you expect this file.`
+            : 'Incoming file offer · Accept only if you expect this file.'}
         </div>
       )}
 
@@ -150,6 +152,15 @@ function TransferRow({ t, isElectron, onAccept, onDecline, onCancel, onReveal, o
                 : 'Download requested. Check your downloads.'
               : `${STATUS_LABEL[t.status]}${t.error ? `: ${t.error}` : ''}`}
           </span>
+          {failed && t.direction === 'send' && t.canResume && onResume && (
+            <button
+              type="button"
+              onClick={() => onResume(t)}
+              className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer shrink-0"
+            >
+              Resume
+            </button>
+          )}
           {onOpenNative && t.status === 'done' && t.direction === 'receive' && t.uri && (
             <button
               type="button"
@@ -186,6 +197,7 @@ export default function FileTransferPanel({
   onBrowse,
   onAccept,
   onDecline,
+  onResume,
   onCancel,
   onReveal,
   onOpenFolder,
@@ -361,6 +373,7 @@ export default function FileTransferPanel({
                 isElectron={isElectron}
                 onAccept={onAccept}
                 onDecline={onDecline}
+                onResume={onResume}
                 onCancel={onCancel}
                 onReveal={onReveal}
                 onOpenDownloads={onOpenDownloads}
